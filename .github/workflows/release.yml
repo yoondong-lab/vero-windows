@@ -1,0 +1,71 @@
+# 베로 키우기 자동 배포
+# windows/ 또는 mac/ 폴더의 파일을 바꿔 올리면(커밋하면) 깃허브가 알아서
+#   ① Windows용 Vero.exe를 빌드해 Vero.Windows.zip을 만들고
+#   ② Mac용 Vero.Mac.zip을 만들고
+#   ③ 새 릴리스(Latest)에 두 파일과 version.json(버전 번호)을 함께 올린다.
+# 베로 봇은 이 version.json을 보고 자동 업데이트할지 정하므로, 설정 탭의 버전 숫자를 바꿀 필요가 없다.
+# Actions 탭에서 "Run workflow"로 직접 실행할 수도 있다.
+name: 베로 릴리스 만들기
+on:
+  push:
+    branches: [main]
+    paths: ['windows/**', 'mac/**']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vero.exe 빌드
+        shell: cmd
+        working-directory: windows
+        run: call build.cmd
+      - name: Vero.Windows.zip 만들기
+        shell: pwsh
+        working-directory: windows
+        run: |
+          Copy-Item Vero.exe release\Vero.exe -Force
+          Compress-Archive -Path 'release\*' -DestinationPath '..\Vero.Windows.zip' -Force
+          $v = [regex]::Match((Get-Content Vero.cs -Raw), 'AppVersion\s*=\s*(\d+)').Groups[1].Value
+          Set-Content -Path ..\win-version.txt -Value $v -NoNewline
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win
+          path: |
+            Vero.Windows.zip
+            win-version.txt
+  mac:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vero.Mac.zip 만들기
+        env:
+          LANG: C.UTF-8
+        run: |
+          chmod +x mac/Vero.app/Contents/MacOS/vero
+          cd mac && zip -r -X ../Vero.Mac.zip "필독_먼저 읽어 주세요.txt" Vero.app && cd ..
+          grep -A1 '<key>CFBundleVersion</key>' mac/Vero.app/Contents/Info.plist | grep -o '[0-9]\+' | head -1 | tr -d '\n' > mac-version.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: |
+            Vero.Mac.zip
+            mac-version.txt
+  release:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: 릴리스 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          W=$(cat win-version.txt); M=$(cat mac-version.txt)
+          printf '{"win":%s,"mac":%s}' "$W" "$M" > version.json
+          TAG="v${W}.${M}-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" Vero.Windows.zip Vero.Mac.zip version.json --title "베로 키우기 (Windows ${W} · Mac ${M})" --notes "자동으로 만든 릴리스예요." --latest
