@@ -1,0 +1,439 @@
+﻿// TO-DO: 슬랙 베로 앱 홈의 TO-DO와 같은 내 할 일 창을 기본 브라우저로 연다.
+// 모두 같은 주소를 열고, 할 일 창이 브라우저에 로그인된 회사 구글 계정(= 슬랙 계정 이메일)으로 누구인지 알아본다.
+// 그래서 이 앱에는 개인 정보나 열쇠가 들어 있지 않다. 할 일 창 주소가 바뀌면 아래 값을 바꾼다.
+const TODO_URL = "https://script.google.com/macros/s/AKfycbxdedl_qtP6AQD8_qCttzhU776F-JFWJZfuKfr8QNTGszai1I_SPVnFceReQwV4j4qWtw/exec?me=1&pop=1";
+// 베로에게 말하기: 베로 봇 웹앱 주소(대화·연결)와 할 일 창 주소(처음 한 번 회사 구글 계정 연결)
+const BOT_URL = "https://script.google.com/macros/s/AKfycbzTAXtrVX6DOxbfx6oDfblYVtyL8BPrq1sACjCVw74UDNL-KYnlc11pXfqRY4eWQGJx/exec";
+const PAGE_URL = TODO_URL.split("?")[0];
+
+function restoreState(raw, now) {
+    const fresh = { hunger: 100, happiness: 100, sleeping: false, updated: now };
+    try {
+        const data = JSON.parse(raw);
+        if (typeof data.sleeping !== "boolean" || !Number.isFinite(data.hunger) ||
+            !Number.isFinite(data.happiness) || !Number.isFinite(data.updated)) return fresh;
+        return {
+            hunger: Math.max(0, Math.min(100, data.hunger)),
+            happiness: Math.max(0, Math.min(100, data.happiness)),
+            sleeping: data.sleeping,
+            updated: data.updated
+        };
+    } catch (_) {
+        return fresh;
+    }
+}
+
+function advance(state, now) {
+    if (now <= state.updated) return;
+    const hours = (now - state.updated) / 3600000;
+    state.hunger = Math.max(0, state.hunger - hours * 7);
+    state.happiness = Math.max(0, state.happiness - hours * 5);
+    state.updated = now;
+}
+
+function applyCare(state, action, now) {
+    advance(state, now);
+    if (action === "feed") {
+        state.hunger = Math.min(100, state.hunger + 25);
+        state.sleeping = false;
+    } else if (action === "play") {
+        state.happiness = Math.min(100, state.happiness + 22);
+        state.sleeping = false;
+    } else if (action === "sleep") {
+        state.sleeping = !state.sleeping;
+    }
+}
+
+function run(argv) {
+    ObjC.import("AppKit");
+    ObjC.import("Foundation");
+    const resources = argv[0];
+    const savePath = argv[1];
+    // 컴퓨터 켤 때 자동 실행: 로그인 항목(LaunchAgent)으로 등록한다. 끄면 autostart.off 표시 파일을 남겨, 다시 켜지 않게 한다.
+    const baseDir = savePath.replace(/\/[^\/]*$/, "");
+    const autoOffPath = baseDir + "/autostart.off";
+    const agentPath = ObjC.unwrap($.NSHomeDirectory()) + "/Library/LaunchAgents/com.verish.verocare.plist";
+    const appPath = resources.replace(/\/Contents\/Resources\/?$/, "");
+    function autoOn() { return !$.NSFileManager.defaultManager.fileExistsAtPath($(autoOffPath)); }
+    function agentXml() {
+        return '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
+            '<plist version="1.0"><dict><key>Label</key><string>com.verish.verocare.autostart</string><key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>' +
+            appPath.replace(/&/g, "&amp;").replace(/</g, "&lt;") + '</string></array><key>RunAtLoad</key><true/></dict></plist>\n';
+    }
+    function toggleAuto() {
+        const fm = $.NSFileManager.defaultManager;
+        if (autoOn()) { writeText(autoOffPath, "1"); fm.removeItemAtPathError($(agentPath), null); }
+        else {
+            fm.removeItemAtPathError($(autoOffPath), null);
+            fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(agentPath.replace(/\/[^\/]*$/, "")), true, $(), null);
+            writeText(agentPath, agentXml());
+        }
+    }
+    const stored = $.NSString.stringWithContentsOfFileEncodingError($(savePath), $.NSUTF8StringEncoding, null);
+    let raw = "";
+    try { raw = ObjC.unwrap(stored); } catch (_) {}
+    const state = restoreState(raw, Date.now());
+    let nextSave = Date.now() + 20000;
+    let nextMove = Date.now() + 9000;
+    let moveUntil = 0;
+    let action = "";
+    let actionUntil = 0;
+    let direction = 1;
+    let frame = 0;
+    let animation = "";
+    let start = null;
+    let moved = false;
+    let menuOpen = false;
+    const width = 166;
+    const height = 180;
+    const art = {};
+    const counts = { idle: 6, "running-left": 8, "running-right": 8, feed: 4, play: 4, sleep: 4 };
+    Object.keys(counts).forEach(name => {
+        const images = [];
+        for (let index = 0; index < counts[name]; index++) {
+            const file = resources + "/assets/" + name + "-0" + index + ".png";
+            images.push($.NSImage.alloc.initWithContentsOfFile($(file)));
+        }
+        art[name] = images;
+    });
+    function save() {
+        advance(state, Date.now());
+        $(JSON.stringify(state)).writeToFileAtomicallyEncodingError($(savePath), true, $.NSUTF8StringEncoding, null);
+        nextSave = Date.now() + 20000;
+    }
+
+    const app = $.NSApplication.sharedApplication;
+    app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+    let window, view, task, statusItem;
+    function screenArea(point) {
+        const screens = $.NSScreen.screens;
+        for (let index = 0; index < Number(screens.count); index++) {
+            const region = screens.objectAtIndex(index).frame;
+            if (point.x >= region.origin.x && point.x < region.origin.x + region.size.width &&
+                point.y >= region.origin.y && point.y < region.origin.y + region.size.height) {
+                return screens.objectAtIndex(index).visibleFrame;
+            }
+        }
+        return $.NSScreen.mainScreen.visibleFrame;
+    }
+    function clamp(point, area) {
+        return $.NSMakePoint(
+            Math.max(area.origin.x, Math.min(point.x, area.origin.x + area.size.width - width)),
+            Math.max(area.origin.y, Math.min(point.y, area.origin.y + area.size.height - height))
+        );
+    }
+    function draw(name) {
+        if (name !== animation) { animation = name; frame = 0; }
+        const idle = [0,0,0,0,0,0,0,0,0,0,2,3,4,5,5,5];
+        const frames = art[name];
+        let index = frame % frames.length;
+        if (name === "idle") index = idle[frame % idle.length];
+        if (name === "sleep") index = Math.floor(frame / 4) % frames.length;
+        if (name === "feed" || name === "play") index = Math.min(frames.length - 1, Math.floor(frame / 2));
+        view.setImage(frames[index]);
+        frame = (frame + 1) % 480;
+    }
+    function tick() {
+        const now = Date.now();
+        try { pollChat(now); } catch (_) {}
+        advance(state, now);
+        if (now >= nextSave) save();
+        if (state.sleeping) { draw("sleep"); return; }
+        if (menuOpen || start) { draw("idle"); return; }
+        if (action && now < actionUntil) { draw(action); return; }
+        const origin = window.frame.origin;
+        const area = screenArea({ x: origin.x + width / 2, y: origin.y + height / 2 });
+        if (now >= nextMove) {
+            direction = Math.random() < 0.5 ? -1 : 1;
+            moveUntil = now + 2000 + Math.floor(Math.random() * 3) * 1000;
+            nextMove = moveUntil + 5000 + Math.floor(Math.random() * 7) * 1000;
+        }
+        if (now < moveUntil) {
+            if (origin.x + 8 * direction < area.origin.x ||
+                origin.x + 8 * direction > area.origin.x + area.size.width - width) direction *= -1;
+            window.setFrameOrigin(clamp({ x: origin.x + 8 * direction, y: origin.y }, area));
+            draw(direction > 0 ? "running-right" : "running-left");
+        } else {
+            window.setFrameOrigin(clamp(origin, area));
+            draw("idle");
+        }
+    }
+    function act(name) {
+        const now = Date.now();
+        applyCare(state, name, now);
+        moveUntil = 0;
+        action = name === "sleep" ? "" : name;
+        actionUntil = now + (action ? 950 : 0);
+        nextMove = actionUntil + (action ? 5000 : 6000);
+        save();
+        draw(state.sleeping ? "sleep" : action || "idle");
+    }
+    function item(title, selector) {
+        const entry = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($(title), selector, $(""));
+        if (selector) entry.setTarget(task);
+        return entry;
+    }
+    function meter(label, value) {
+        const entry = item(label, null);
+        const panel = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, 196, 35));
+        const caption = $.NSTextField.labelWithString($(label + "   " + Math.round(value) + "/100"));
+        caption.setFrame($.NSMakeRect(14, 17, 165, 16));
+        panel.addSubview(caption);
+        const gauge = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(14, 5, 165, 9));
+        gauge.setIndeterminate(false);
+        gauge.setMinValue(0);
+        gauge.setMaxValue(100);
+        gauge.setDoubleValue(value);
+        panel.addSubview(gauge);
+        entry.setView(panel);
+        return entry;
+    }
+    function menu() {
+        advance(state, Date.now());
+        const list = $.NSMenu.alloc.initWithTitle($("베로 키우기"));
+        list.setAutoenablesItems(false);
+        list.addItem(meter("배고픔", state.hunger));
+        list.addItem(meter("행복", state.happiness));
+        list.addItem($.NSMenuItem.separatorItem);
+        list.addItem(item("츄르 주기", "feed:"));
+        list.addItem(item("놀아주기", "play:"));
+        list.addItem(item(state.sleeping ? "깨우기" : "재우기", "sleep:"));
+        list.addItem($.NSMenuItem.separatorItem);
+        list.addItem(item("TO-DO", "todo:"));
+        list.addItem(item("베로에게 말하기", "chat:"));
+        list.addItem($.NSMenuItem.separatorItem);
+        const auto = item("컴퓨터 켤 때 자동 실행", "autostart:");
+        auto.setState(autoOn() ? 1 : 0);   // 켜져 있으면 ✓ 표시
+        list.addItem(auto);
+        list.addItem($.NSMenuItem.separatorItem);
+        list.addItem(item("게임 종료", "quit:"));
+        return list;
+    }
+    function openMenu(location, anchor) {
+        menuOpen = true;
+        try { menu().popUpMenuPositioningItemAtLocationInView(null, location, anchor); }
+        finally { menuOpen = false; }
+    }
+    /* ---------- 베로에게 말하기 ----------
+       베로 옆에 작은 대화창을 띄운다. 적은 말은 베로 봇에 보내고, 베로의 답을 대화창에 보여 준다.
+       처음 한 번은 회사 구글 계정으로 연결한다: 임의의 연결 번호로 할 일 창(?me=1&pair=번호)을 브라우저에 열고,
+       사람이 확인되면 베로 봇에서 그 사람의 열쇠를 받아 이 Mac에만(나만 읽을 수 있는 파일로) 저장한다.
+       통신은 curl을 따로 돌려서 하고, 0.125초마다 도는 tick에서 끝났는지 확인한다 (베로 움직임이 멈추지 않게).
+       버튼이 필요한 답(예약 카드·다시 뽑기 등)은 베로 봇이 슬랙 베로 DM에도 보내 준다. */
+    const dataDir = savePath.replace(/\/[^\/]*$/, "");
+    const keyPath = dataDir + "/chat.key", reqPath = dataDir + "/chat-req.json", outPath = dataDir + "/chat-out.json";
+    let chatWin = null, chatLog = null, chatInput = null, chatSendBtn = null, chatLinkBtn = null;
+    let chatTask = null, busy = "", token = "", pairCode = "", pairUntil = 0, nextPairPoll = 0;
+    function readText(path) {
+        try { return ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError($(path), $.NSUTF8StringEncoding, null)) || ""; } catch (_) { return ""; }
+    }
+    function writeText(path, text) { $(text).writeToFileAtomicallyEncodingError($(path), true, $.NSUTF8StringEncoding, null); }
+    function loadKey() { const t = readText(keyPath).trim(); return /^[a-f0-9]{64}$/.test(t) ? t : ""; }
+    function saveKey(t) {
+        writeText(keyPath, t);
+        try { $.NSFileManager.defaultManager.setAttributesOfItemAtPathError($({ NSFilePosixPermissions: 384 }), $(keyPath), null); } catch (_) {}   // 0600: 나만 읽을 수 있게
+    }
+    function deleteKey() { try { $.NSFileManager.defaultManager.removeItemAtPathError($(keyPath), null); } catch (_) {} }
+    function curl(args) {
+        const t = $.NSTask.alloc.init;
+        t.setLaunchPath($("/usr/bin/curl"));
+        t.setArguments($(args));
+        t.launch;
+        return t;
+    }
+    function say(who, text) {
+        if (!chatLog) return;
+        const line = (ObjC.unwrap(chatLog.string) ? "\n\n" : "") + who + "\n" + text;
+        chatLog.textStorage.appendAttributedString($.NSAttributedString.alloc.initWithString($(line)));
+        chatLog.setFont($.NSFont.systemFontOfSize(13));
+        chatLog.setTextColor($.NSColor.labelColor);
+        chatLog.scrollRangeToVisible($.NSMakeRange(ObjC.unwrap(chatLog.string).length, 0));
+    }
+    function setLinked(linked) {
+        chatInput.setHidden(!linked); chatSendBtn.setHidden(!linked); chatLinkBtn.setHidden(linked);
+        if (linked) chatWin.makeFirstResponder(chatInput);
+    }
+    function setBusy(kind, title) {
+        busy = kind;
+        chatWin.setTitle($(title || "베로에게 말하기"));
+        chatInput.setEnabled(!kind); chatSendBtn.setEnabled(!kind); chatLinkBtn.setEnabled(!kind);
+    }
+    function openChat() {
+        if (!chatWin) {
+            const cw = 300, ch = 360;
+            chatWin = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, cw, ch),
+                Number($.NSWindowStyleMaskTitled) | Number($.NSWindowStyleMaskClosable), $.NSBackingStoreBuffered, false);
+            chatWin.setTitle($("베로에게 말하기"));
+            chatWin.setLevel($.NSFloatingWindowLevel);
+            chatWin.setReleasedWhenClosed(false);
+            chatWin.setHidesOnDeactivate(false);
+            chatWin.setCollectionBehavior(Number($.NSWindowCollectionBehaviorCanJoinAllSpaces) | Number($.NSWindowCollectionBehaviorFullScreenAuxiliary));
+            const content = chatWin.contentView;
+            const scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(10, 52, cw - 20, ch - 62));
+            scroll.setHasVerticalScroller(true);
+            scroll.setBorderType($.NSBezelBorder);
+            chatLog = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0, 0, cw - 24, ch - 66));
+            chatLog.setEditable(false);
+            chatLog.setVerticallyResizable(true);
+            chatLog.setHorizontallyResizable(false);
+            chatLog.setAutoresizingMask($.NSViewWidthSizable);
+            chatLog.textContainer.setWidthTracksTextView(true);
+            chatLog.setTextContainerInset($.NSMakeSize(6, 6));
+            scroll.setDocumentView(chatLog);
+            content.addSubview(scroll);
+            chatInput = $.NSTextField.alloc.initWithFrame($.NSMakeRect(10, 14, cw - 92, 26));
+            chatInput.setPlaceholderString($("하고 싶은 말을 적고 Enter"));
+            chatInput.setTarget(task);
+            chatInput.setAction("chatSend:");
+            content.addSubview(chatInput);
+            chatSendBtn = $.NSButton.buttonWithTitleTargetAction($("보내기"), task, "chatSend:");
+            chatSendBtn.setFrame($.NSMakeRect(cw - 78, 10, 68, 32));
+            content.addSubview(chatSendBtn);
+            chatLinkBtn = $.NSButton.buttonWithTitleTargetAction($("회사 계정으로 연결하기"), task, "chatLink:");
+            chatLinkBtn.setFrame($.NSMakeRect(10, 10, cw - 20, 32));
+            content.addSubview(chatLinkBtn);
+            token = loadKey();
+            if (token) say("🐈‍⬛ 베로", "무슨 일이에요? 베로에게 편하게 말해 주세요!\n예) 점심 뭐 먹지? · 내일 3시 회의 잡아줘");
+            else say("🐈‍⬛ 베로", "처음 한 번만 회사 구글 계정으로 연결할게요.\n아래 버튼을 누르면 브라우저가 열려요.");
+            setBusy("", "");
+            setLinked(!!token);
+        }
+        // 베로 위쪽에 놓는다 (자리가 없으면 화면 안으로 맞춘다)
+        const pet = window.frame, area = screenArea({ x: pet.origin.x + width / 2, y: pet.origin.y + height / 2 }), size = chatWin.frame.size;
+        const x = Math.max(area.origin.x + 4, Math.min(pet.origin.x + width - size.width, area.origin.x + area.size.width - size.width - 4));
+        let y = pet.origin.y + height - 10;
+        if (y + size.height > area.origin.y + area.size.height) y = Math.max(area.origin.y + 4, pet.origin.y - size.height + 10);
+        chatWin.setFrameOrigin($.NSMakePoint(x, y));
+        app.activateIgnoringOtherApps(true);
+        chatWin.makeKeyAndOrderFront(null);
+        if (token) chatWin.makeFirstResponder(chatInput);
+    }
+    function chatSend() {
+        if (busy || !chatInput) return;
+        const text = String(ObjC.unwrap(chatInput.stringValue) || "").trim();
+        if (!text) return;
+        if (!token) { setLinked(false); return; }
+        chatInput.setStringValue($(""));
+        say("🙋 나", text);
+        writeText(reqPath, JSON.stringify({ veroChat: 1, t: token, text: text.slice(0, 300) }));
+        writeText(outPath, "");
+        chatTask = curl(["-sSL", "--max-time", "60", "-H", "Content-Type: text/plain;charset=utf-8", "--data-binary", "@" + reqPath, "-o", outPath, BOT_URL]);   // --data-binary로 보내면 구글의 주소 이동(302) 뒤에는 GET으로 결과를 받는다
+        setBusy("chat", "베로가 생각 중이에요… 🐾");
+    }
+    function startLink() {
+        if (busy) return;
+        pairCode = ($.NSUUID.UUID.UUIDString.js || ObjC.unwrap($.NSUUID.UUID.UUIDString)).replace(/-/g, "").toLowerCase();
+        $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString($(PAGE_URL + "?me=1&pair=" + pairCode)));
+        pairUntil = Date.now() + 180000; nextPairPoll = Date.now() + 2000;
+        say("🐈‍⬛ 베로", "브라우저에서 회사 계정 확인이 끝나면 자동으로 연결돼요. 잠시만요… 🐾");
+        setBusy("pair", "연결을 기다리는 중…");
+    }
+    function pollChat(now) {
+        if (chatTask) {
+            if (chatTask.isRunning) return;
+            chatTask = null;
+            let data = null;
+            try { data = JSON.parse(readText(outPath)); } catch (_) {}
+            if (busy === "chat") {
+                setBusy("", "");
+                if (data && data.error === "link") { deleteKey(); token = ""; say("🐈‍⬛ 베로", "연결이 끊어졌어요. 다시 한 번만 연결해 주세요."); setLinked(false); }
+                else if (data && data.ok && data.replies && data.replies.length) data.replies.forEach(r => say("🐈‍⬛ 베로", String(r)));
+                else say("🐈‍⬛ 베로", "베로가 잠깐 연결이 안 됐어요. 조금 뒤 다시 말해 주세요. 😿");
+            } else if (busy === "pair" && data && data.ok && /^[a-f0-9]{64}$/.test(String(data.t || ""))) {
+                token = String(data.t); saveKey(token); pairCode = "";
+                setBusy("", ""); setLinked(true);
+                say("🐈‍⬛ 베로", "연결됐어요! 이제 하고 싶은 말을 적어 주세요.");
+                app.activateIgnoringOtherApps(true); chatWin.makeKeyAndOrderFront(null); chatWin.makeFirstResponder(chatInput);
+            }
+            return;
+        }
+        if (busy === "pair") {
+            if (now > pairUntil) { setBusy("", ""); setLinked(false); say("🐈‍⬛ 베로", "아직 연결되지 않았어요. 브라우저에서 회사 계정으로 확인했는지 보고 다시 눌러 주세요."); return; }
+            if (now >= nextPairPoll) {
+                nextPairPoll = now + 2000;
+                writeText(outPath, "");
+                chatTask = curl(["-sSL", "--max-time", "15", "-o", outPath, BOT_URL + "?veroPair=" + pairCode]);
+            }
+        }
+    }
+    ObjC.registerSubclass({
+        name: "VeroMacActions",
+        superclass: "NSObject",
+        methods: {
+            "tick:": { types: ["void", ["id"]], implementation: tick },
+            "feed:": { types: ["void", ["id"]], implementation: () => act("feed") },
+            "play:": { types: ["void", ["id"]], implementation: () => act("play") },
+            "sleep:": { types: ["void", ["id"]], implementation: () => act("sleep") },
+            "todo:": { types: ["void", ["id"]], implementation: () => $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString($(TODO_URL))) },
+            "chat:": { types: ["void", ["id"]], implementation: () => openChat() },
+            "chatSend:": { types: ["void", ["id"]], implementation: () => chatSend() },
+            "chatLink:": { types: ["void", ["id"]], implementation: () => startLink() },
+            "quit:": { types: ["void", ["id"]], implementation: () => { save(); app.terminate(null); } },
+            "autostart:": { types: ["void", ["id"]], implementation: () => toggleAuto() },
+            "showCare:": { types: ["void", ["id"]], implementation: sender => openMenu($.NSMakePoint(0, 0), sender) }
+        }
+    });
+    ObjC.registerSubclass({
+        name: "VeroMacSprite",
+        superclass: "NSImageView",
+        methods: {
+            "acceptsFirstMouse:": { types: ["BOOL", ["id"]], implementation: () => true },
+            "mouseDown:": { types: ["void", ["id"]], implementation: () => {
+                start = $.NSEvent.mouseLocation;
+                moved = false;
+            } },
+            "mouseDragged:": { types: ["void", ["id"]], implementation: () => {
+                if (!start) return;
+                const point = $.NSEvent.mouseLocation;
+                const dx = point.x - start.x;
+                const dy = point.y - start.y;
+                if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+                moved = true;
+                const origin = window.frame.origin;
+                window.setFrameOrigin($.NSMakePoint(origin.x + dx, origin.y + dy));
+                start = point;
+            } },
+            "mouseUp:": { types: ["void", ["id"]], implementation: event => {
+                start = null;
+                if (!moved) openMenu(event.locationInWindow, view);
+                else {
+                    const origin = window.frame.origin;
+                    window.setFrameOrigin(clamp(origin, screenArea($.NSEvent.mouseLocation)));
+                    nextMove = Date.now() + 7000;
+                    moveUntil = 0;
+                }
+            } },
+            "rightMouseUp:": { types: ["void", ["id"]], implementation: event => openMenu(event.locationInWindow, view) }
+        }
+    });
+    task = $.VeroMacActions.alloc.init;
+    const area = $.NSScreen.mainScreen.visibleFrame;
+    const rect = $.NSMakeRect(area.origin.x + area.size.width - width - 30, area.origin.y + 14, width, height);
+    window = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
+        rect, Number($.NSWindowStyleMaskBorderless) | Number($.NSWindowStyleMaskNonactivatingPanel),
+        $.NSBackingStoreBuffered, false
+    );
+    window.setOpaque(false);
+    window.setBackgroundColor($.NSColor.clearColor);
+    window.setHasShadow(false);
+    window.setHidesOnDeactivate(false);
+    window.setLevel($.NSFloatingWindowLevel);
+    window.setCollectionBehavior(Number($.NSWindowCollectionBehaviorCanJoinAllSpaces) |
+        Number($.NSWindowCollectionBehaviorFullScreenAuxiliary));
+    view = $.VeroMacSprite.alloc.initWithFrame($.NSMakeRect(0, 0, width, height));
+    view.setImageScaling($.NSImageScaleProportionallyUpOrDown);
+    window.setContentView(view);
+    advance(state, Date.now());
+    draw(state.sleeping ? "sleep" : "idle");
+    statusItem = $.NSStatusBar.systemStatusBar.statusItemWithLength($.NSVariableStatusItemLength);
+    statusItem.button.setTitle($("베로"));
+    statusItem.button.setTarget(task);
+    statusItem.button.setAction("showCare:");
+    window.orderFrontRegardless;
+    const timer = $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
+        0.125, task, "tick:", null, true
+    );
+    app.run;
+    timer.invalidate;
+}
+

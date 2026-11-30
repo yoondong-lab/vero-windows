@@ -1,0 +1,125 @@
+#!/bin/sh
+# 베로 키우기 (Mac) 실행 파일
+#  · 베로 화면(vero.js)을 띄우고, 켜질 때와 켜져 있는 동안 6시간마다 새 버전이 있는지 확인한다.
+#  · 새 버전이 있으면 받아서 이 앱을 바꿔 끼우고 다시 켠다. (윈도우판 자동 업데이트와 같은 방식)
+#  · 최신 버전 번호와 받을 주소는 베로 봇(?veroUpdate=mac)이 알려 준다. 이 앱의 버전은 Info.plist의 CFBundleVersion이다.
+set -u
+UPDATE_URL="https://script.google.com/macros/s/AKfycbzTAXtrVX6DOxbfx6oDfblYVtyL8BPrq1sACjCVw74UDNL-KYnlc11pXfqRY4eWQGJx/exec"      # 베로 봇 웹앱 주소 (https://script.google.com/macros/s/.../exec)
+APP_ID="com.verish.verocare"
+CHECK_EVERY=21600                    # 켜져 있는 동안 다시 확인하는 간격(초) = 6시간
+
+contents=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+app=$(dirname -- "$contents")
+base="$HOME/Library/Application Support/Verish/VeroCare"
+mkdir -p "$base"
+
+# 처음 실행할 때 [응용 프로그램] 폴더 밖(다운로드 폴더 등)에 있으면, 스스로 [응용 프로그램] 폴더로 옮겨 가서 거기서 다시 켠다.
+# (거기 있어야 자동 업데이트가 된다.) 관리자 권한이 없어 /Applications에 못 쓰면 내 계정의 ~/Applications로 옮긴다.
+# 다운로드 폴더의 압축을 푼 앱은 macOS가 임시 위치(App Translocation)에서 실행하므로, 원래 자리를 직접 찾아 정리한다.
+case "$app" in
+  /Applications/*|"$HOME"/Applications/*) ;;
+  *)
+    if [ "${VERO_MOVED:-}" != 1 ]; then
+      dest="/Applications"
+      [ -w "$dest" ] || { dest="$HOME/Applications"; mkdir -p "$dest"; }
+      target="$dest/Vero.app"
+      cur=$(/usr/bin/defaults read "$app/Contents/Info" CFBundleVersion 2>/dev/null || echo 0)
+      have=$(/usr/bin/defaults read "$target/Contents/Info" CFBundleVersion 2>/dev/null || echo 0)
+      case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
+      case "$have" in ''|*[!0-9]*) have=0 ;; esac
+      ok=1
+      if [ "$have" -lt "$cur" ] || [ ! -d "$target" ]; then   # 없거나 더 오래된 버전이면 이 버전으로 바꿔 넣는다
+        tmpc="$dest/.Vero.app.new.$$"
+        if /usr/bin/ditto "$app" "$tmpc" 2>/dev/null; then
+          /usr/bin/xattr -dr com.apple.quarantine "$tmpc" 2>/dev/null || true
+          rm -rf "$target" 2>/dev/null
+          mv "$tmpc" "$target" 2>/dev/null || { rm -rf "$tmpc"; ok=0; }
+        else
+          rm -rf "$tmpc" 2>/dev/null; ok=0
+        fi
+      fi
+      if [ "$ok" = 1 ] && [ -x "$target/Contents/MacOS/vero" ]; then
+        for left in "$HOME/Downloads/Vero.app" "$HOME/Downloads/Vero.Mac/Vero.app" "$HOME/Desktop/Vero.app"; do   # 다운로드 폴더에 남은 앱은 지운다 (같은 베로일 때만)
+          [ -d "$left" ] && [ "$(/usr/bin/defaults read "$left/Contents/Info" CFBundleIdentifier 2>/dev/null)" = "$APP_ID" ] && rm -rf "$left" 2>/dev/null
+        done
+        VERO_MOVED=1 /usr/bin/open -n "$target"
+        exit 0
+      fi
+      # 옮기지 못했으면 지금 자리에서 그대로 켠다 (자동 업데이트만 안 된다)
+    fi
+    ;;
+esac
+lock="$base/instance.lock"
+if ! (set -C; printf '%s\n' "$$" > "$lock") 2>/dev/null; then
+  old=$(cat "$lock" 2>/dev/null || true)
+  case "$old" in
+    ''|*[!0-9]*) exit 0 ;;
+    *) if kill -0 "$old" 2>/dev/null; then exit 0; fi ;;
+  esac
+  rm -f "$lock"
+  (set -C; printf '%s\n' "$$" > "$lock") 2>/dev/null || exit 0
+fi
+trap 'rm -f "$lock"' EXIT
+
+num() { case "${1:-}" in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
+plist_ver() { num "$(/usr/bin/defaults read "$1/Contents/Info" CFBundleVersion 2>/dev/null)"; }
+current=$(plist_ver "$app")
+
+# 새 버전이 있으면 받아서 이 앱 자리에 바꿔 끼운다. 바꿨으면 0, 아니면 1을 돌려준다. 실패해도 지금 버전은 그대로 둔다.
+update() {
+  case "$UPDATE_URL" in https://*) ;; *) return 1 ;; esac
+  json=$(/usr/bin/curl -fsSL --max-time 20 "$UPDATE_URL?veroUpdate=mac" 2>/dev/null) || return 1
+  info=$(/usr/bin/osascript -l JavaScript -e 'function run(a){try{var d=JSON.parse(a[0]);return (parseInt(d.ver,10)||0)+"\n"+(d.url||"")}catch(e){return "0\n"}}' "$json" 2>/dev/null) || return 1
+  latest=$(num "$(printf '%s\n' "$info" | sed -n 1p)")
+  url=$(printf '%s\n' "$info" | sed -n 2p)
+  [ "$latest" -gt "$current" ] || return 1
+  case "$url" in https://*) ;; *) return 1 ;; esac
+  [ -w "$(dirname -- "$app")" ] || return 1          # 다운로드 폴더에서 바로 실행 중이거나 권한이 없으면 건너뛴다
+  tmp=$(mktemp -d "$base/update.XXXXXX") || return 1
+  if /usr/bin/curl -fsSL --max-time 600 -o "$tmp/vero.zip" "$url" &&
+     /usr/bin/ditto -x -k "$tmp/vero.zip" "$tmp/x" &&
+     new=$(find "$tmp/x" -maxdepth 2 -name 'Vero.app' -type d | head -n 1) && [ -n "$new" ] &&
+     [ -x "$new/Contents/MacOS/vero" ] &&
+     [ "$(/usr/bin/defaults read "$new/Contents/Info" CFBundleIdentifier 2>/dev/null)" = "$APP_ID" ] &&
+     [ "$(plist_ver "$new")" -gt "$current" ]; then
+    /usr/bin/xattr -dr com.apple.quarantine "$new" 2>/dev/null || true
+    if mv "$app" "$tmp/old.app"; then
+      if mv "$new" "$app"; then rm -rf "$tmp"; return 0; fi
+      mv "$tmp/old.app" "$app"                          # 바꿔 끼우다 실패하면 원래대로 되돌린다
+    fi
+  fi
+  rm -rf "$tmp"
+  return 1
+}
+
+# 컴퓨터 켤 때 자동 실행 (기본으로 켬): [응용 프로그램] 폴더에서 켜졌고, 메뉴에서 끄지 않았으면 로그인 항목(LaunchAgent)을 만들어 둔다.
+agent="$HOME/Library/LaunchAgents/com.verish.verocare.plist"
+case "$app" in
+  /Applications/*|"$HOME"/Applications/*)
+    if [ ! -f "$base/autostart.off" ] && ! /usr/bin/grep -q "<string>$app</string>" "$agent" 2>/dev/null; then
+      mkdir -p "$HOME/Library/LaunchAgents"
+      cat > "$agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.verish.verocare.autostart</string><key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>$app</string></array><key>RunAtLoad</key><true/></dict></plist>
+PLIST
+    fi
+    ;;
+esac
+/usr/bin/osascript -l JavaScript "$contents/Resources/vero.js" "$contents/Resources" "$base/care.json" &
+pet=$!
+next=0
+[ "${VERO_JUST_UPDATED:-}" = 1 ] && next=$(( $(date +%s) + CHECK_EVERY ))
+while kill -0 "$pet" 2>/dev/null; do
+  if [ "$(date +%s)" -ge "$next" ]; then
+    next=$(( $(date +%s) + CHECK_EVERY ))
+    if update; then                                     # 새 버전으로 바꿨으면 지금 베로를 끄고 새 버전으로 다시 켠다
+      kill "$pet" 2>/dev/null; wait "$pet" 2>/dev/null
+      rm -f "$lock"; trap - EXIT
+      VERO_JUST_UPDATED=1 exec "$app/Contents/MacOS/vero"
+    fi
+  fi
+  sleep 20
+done
+wait "$pet" 2>/dev/null
+exit 0
