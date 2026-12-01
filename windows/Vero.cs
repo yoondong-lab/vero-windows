@@ -84,6 +84,13 @@ sealed class VeroWindow : Window
     static bool smoke;
     static readonly int[] IdleFrames = { 0,0,0,0,0,0,0,0,0,0,2,3,4,5,5,5 };
     readonly Random random = new Random();
+    // 말풍선: 켤 때 인사, 15~25분마다 기분, 츄르·놀기 직후 반응, 평일 오후 6시 이후 퇴근 격려. 메뉴에서 끌 수 있다(bubble.off 표시 파일).
+    BubbleWindow bubble;
+    MenuItem bubbleItem;
+    bool bubbleOn = true, greetPending = true;
+    DateTime nextBubble = DateTime.MaxValue;
+    string eveningDay = "";
+    string BubbleOffPath { get { return Path.Combine(Path.GetDirectoryName(savePath), "bubble.off"); } }
     readonly DispatcherTimer timer = new DispatcherTimer();
     readonly Forms.NotifyIcon tray;
     readonly System.Collections.Generic.Dictionary<string, BitmapImage[]> art =
@@ -106,7 +113,7 @@ sealed class VeroWindow : Window
     // 그 숫자가 이 앱의 AppVersion보다 크면 압축을 받아 새 Vero.exe를 꺼내고, 새 파일이 스스로 점검(--self-test)과
     // 버전 확인(--version)을 통과할 때만 바꿔 끼운 뒤 새 버전으로 다시 켠다. 중간에 하나라도 실패하면 지금 버전을 그대로 쓴다.
     // 새 버전을 배포할 때: AppVersion을 1 올려 빌드 → 깃허브 새 릴리스(Latest)에 Vero.Windows.zip(+Vero.Mac.zip) 첨부 → 설정 탭 "베로 최신버전"을 같은 숫자로.
-    const int AppVersion = 4;
+    const int AppVersion = 5;
     const string UpdateUrl = "https://script.google.com/macros/s/AKfycbzTAXtrVX6DOxbfx6oDfblYVtyL8BPrq1sACjCVw74UDNL-KYnlc11pXfqRY4eWQGJx/exec";
     static readonly TimeSpan UpdateEvery = TimeSpan.FromHours(6);
     static bool justUpdated;
@@ -189,6 +196,8 @@ sealed class VeroWindow : Window
         nextMove = DateTime.UtcNow.AddSeconds(9);
         nextSave = DateTime.UtcNow.AddSeconds(20);
         Draw(care.Sleeping ? "sleep" : "idle");
+        bubbleOn = !File.Exists(BubbleOffPath);
+        nextBubble = DateTime.UtcNow.AddSeconds(3);   // 켜지고 3초 뒤 인사
         cat.MouseLeftButtonDown += (sender, e) =>
         {
             press = e.GetPosition(this);
@@ -239,6 +248,7 @@ sealed class VeroWindow : Window
             timer.Stop();
             if (updateTimer != null) updateTimer.Dispose();
             if (chat != null) chat.Close();
+            if (bubble != null) bubble.Close();   // 말풍선 창도 함께 닫아야 프로그램이 끝난다
             Save();
             tray.Visible = false;
             trayMenu.Dispose();
@@ -257,12 +267,14 @@ sealed class VeroWindow : Window
             Wake();
             care.Feed();
             React("feed", 950);
+            Say(Pick(new[] { "맛있어요!", "기뻐요!", "츄르 최고예요!", "배불러요~ 고마워요!" }), 4);
         });
         AddAction("놀아주기", () =>
         {
             Wake();
             care.Play();
             React("play", 950);
+            Say(Pick(new[] { "신나요!", "사랑해요 ♥", "재밌어요!", "또 놀아주세요!" }), 4);
         });
         toggleSleep.Click += (sender,e) =>
         {
@@ -279,6 +291,14 @@ sealed class VeroWindow : Window
         talkItem.Click += (sender,e) => OpenChat();
         menu.Items.Add(talkItem);
         menu.Items.Add(new Separator());
+        bubbleItem = new MenuItem { Header = "말풍선 보기", IsCheckable = true, IsChecked = bubbleOn };
+        bubbleItem.Click += (sender,e) =>
+        {
+            bubbleOn = bubbleItem.IsChecked;
+            try { if (bubbleOn) { if (File.Exists(BubbleOffPath)) File.Delete(BubbleOffPath); } else File.WriteAllText(BubbleOffPath, "1"); } catch (Exception) { }
+            if (!bubbleOn && bubble != null) bubble.Hide();
+        };
+        menu.Items.Add(bubbleItem);
         autoItem = new MenuItem { Header = "컴퓨터 켤 때 자동 실행", IsCheckable = true, IsChecked = AutoStartOn() };
         autoItem.Click += (sender,e) => { AutoStartSet(autoItem.IsChecked); autoItem.IsChecked = AutoStartOn(); };
         menu.Items.Add(autoItem);
@@ -389,6 +409,77 @@ sealed class VeroWindow : Window
         nextMove = DateTime.UtcNow.AddSeconds(6);
     }
 
+    string Pick(string[] lines) { return lines[random.Next(lines.Length)]; }
+    void Say(string message, int seconds)
+    {
+        if (smoke || !bubbleOn) return;
+        if (bubble == null) bubble = new BubbleWindow();
+        bubble.Say(message, seconds);
+        PlaceBubble();
+    }
+    void PlaceBubble()
+    {
+        if (bubble == null || !bubble.IsVisible) return;
+        var area = WorkArea();
+        bubble.Left = Math.Max(area.Left + 2, Math.Min(area.Right - bubble.ActualWidth - 2, Left + Width / 2 - bubble.ActualWidth / 2));
+        bubble.Top = Math.Max(area.Top + 2, Top - bubble.ActualHeight + 24);
+    }
+    static bool Workday(DateTime t) { return t.DayOfWeek != DayOfWeek.Saturday && t.DayOfWeek != DayOfWeek.Sunday; }
+    string[] EveningLines(DateTime t)
+    {
+        if (t.DayOfWeek == DayOfWeek.Friday) return new[] { "한 주 동안 수고했어요! 주말 잘 보내요!", "오늘도 수고했어요! 베로가 응원해요!", "불금이에요! 조심히 퇴근해요!" };
+        return new[] { "오늘도 수고했어요!", "베로가 응원해요!", "오늘 하루도 고생 많았어요", "조심히 퇴근해요!", "내일도 같이 힘내요!" };
+    }
+    string[] GreetLines(DateTime t)
+    {
+        if (Workday(t) && t.Hour >= 18) return EveningLines(t);
+        if (t.Hour < 11)
+        {
+            if (t.DayOfWeek == DayOfWeek.Monday) return new[] { "좋은 아침이에요! 월요일도 힘내요!", "월요일이에요! 이번 주도 같이 힘내요!" };
+            if (t.DayOfWeek == DayOfWeek.Friday) return new[] { "좋은 아침이에요! 오늘은 금요일이에요!", "금요일이에요! 조금만 더 힘내요!" };
+            return new[] { "좋은 아침이에요! ☀", "오늘도 반가워요!", "베로 기다렸어요!", "오늘도 같이 힘내요!" };
+        }
+        return new[] { "오늘도 반가워요!", "베로 기다렸어요!", "왔어요? 보고 싶었어요!", "오늘도 같이 힘내요!" };
+    }
+    string[] MoodLines(DateTime t)
+    {
+        if (care.Hunger < 35) return new[] { "배고파요…", "츄르 먹고 싶어요", "배에서 꼬르륵 소리 나요" };
+        if (care.Happy < 35) return new[] { "심심해요", "놀아주세요!", "베로랑 놀아요!" };
+        if (t.Hour >= 22 || t.Hour < 6) return new[] { "졸려요…", "하암~ 졸려요" };
+        if (Workday(t) && t.Hour >= 18) return EveningLines(t);
+        if (care.Hunger < 60) return new[] { "출출해요~", "기분 좋아요!", "오늘도 힘내요!" };
+        return new[] { "기분 좋아요!", "오늘도 힘내요!", "냥냥!", "베로는 여기 있어요!", "사랑해요 ♥", "기뻐요!" };
+    }
+    void BubbleTick(DateTime now)
+    {
+        if (smoke) return;
+        if (bubble != null && bubble.IsVisible)
+        {
+            if (now >= bubble.HideAt || menu.IsOpen) bubble.Hide(); else PlaceBubble();
+        }
+        if (!bubbleOn || menu.IsOpen || cat.IsMouseCaptured || now < nextBubble && !EveningDue()) return;
+        DateTime local = DateTime.Now;
+        string today = local.ToString("yyyy-MM-dd");
+        if (greetPending)   // 켜질 때 인사
+        {
+            greetPending = false;
+            if (Workday(local) && local.Hour >= 18) eveningDay = today;
+            Say(Pick(GreetLines(local)), 6);
+        }
+        else if (EveningDue())   // 평일 오후 6시 이후 첫 격려 (하루 한 번은 꼭)
+        {
+            eveningDay = today;
+            Say(Pick(EveningLines(local)), 6);
+        }
+        else if (!care.Sleeping) Say(Pick(MoodLines(local)), 5);
+        nextBubble = now.AddMinutes(random.Next(15, 26));
+    }
+    bool EveningDue()
+    {
+        DateTime local = DateTime.Now;
+        return !greetPending && !care.Sleeping && Workday(local) && local.Hour >= 18 && local.Hour < 23 && eveningDay != local.ToString("yyyy-MM-dd");
+    }
+
     void React(string state, int ms)
     {
         action = state;
@@ -443,6 +534,7 @@ sealed class VeroWindow : Window
     {
         DateTime now = DateTime.UtcNow;
         care.Advance(now);
+        BubbleTick(now);
         if (now >= nextSave) { Save(); nextSave = now.AddSeconds(20); }
         if (menu.IsOpen) RefreshMenu();
         if (care.Sleeping) { Draw("sleep"); return; }
@@ -626,6 +718,33 @@ sealed class VeroWindow : Window
 // 처음 한 번은 회사 구글 계정으로 연결한다: 임의의 연결 번호로 할 일 창(?me=1&pair=번호)을 브라우저에 열고,
 // 사람이 확인되면 베로 봇에서 그 사람의 열쇠를 받아 이 PC에만 암호화해 저장한다(Windows 사용자 계정으로만 풀 수 있다).
 // 버튼이 필요한 답(예약 카드·다시 뽑기 등)은 베로 봇이 슬랙 베로 DM에도 보내 준다.
+// 베로 머리 위에 뜨는 말풍선 (몇 초 뒤 사라지고, 누르면 바로 닫힌다)
+sealed class BubbleWindow : Window
+{
+    readonly TextBlock text = new TextBlock { FontSize = 13, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxWidth = 220,
+        Foreground = new SolidColorBrush(Color.FromRgb(0x22,0x22,0x22)) };
+    public DateTime HideAt = DateTime.MinValue;
+    public BubbleWindow()
+    {
+        WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent;
+        Topmost = true; ShowInTaskbar = false; ShowActivated = false; Focusable = false; SizeToContent = SizeToContent.WidthAndHeight;
+        var box = new Border { Background = Brushes.White, CornerRadius = new CornerRadius(12), Padding = new Thickness(12,7,12,7),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0xD8,0xD8,0xD8)), BorderThickness = new Thickness(1), Child = text };
+        var tail = new System.Windows.Shapes.Polygon { Fill = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0,-1,0,0),
+            Points = new PointCollection { new Point(0,0), new Point(14,0), new Point(7,8) } };
+        var stack = new StackPanel(); stack.Children.Add(box); stack.Children.Add(tail);
+        Content = stack;
+        MouseLeftButtonDown += (s,e) => Hide();
+    }
+    public void Say(string message, int seconds)
+    {
+        text.Text = message;
+        HideAt = DateTime.UtcNow.AddSeconds(seconds);
+        if (!IsVisible) Show();
+        UpdateLayout();
+    }
+}
+
 sealed class ChatWindow : Window
 {
     readonly Window pet;

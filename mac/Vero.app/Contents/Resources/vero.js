@@ -133,10 +133,104 @@ function run(argv) {
         view.setImage(frames[index]);
         frame = (frame + 1) % 480;
     }
+    // 말풍선: 켤 때 인사, 15~25분마다 기분, 츄르·놀기 직후 반응, 평일 오후 6시 이후 퇴근 격려. 메뉴 [말풍선 보기]로 끌 수 있다(bubble.off 표시 파일).
+    const bubbleOffPath = baseDir + "/bubble.off";
+    let bubbleOn = !$.NSFileManager.defaultManager.fileExistsAtPath($(bubbleOffPath));
+    let bubbleWin = null, bubbleBox = null, bubbleLabel = null, bubbleHideAt = 0;
+    let nextBubble = Date.now() + 3000, greetPending = true, eveningDay = "";
+    function pick(lines) { return lines[Math.floor(Math.random() * lines.length)]; }
+    function dayKey(d) { return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
+    function workday(d) { return d.getDay() !== 0 && d.getDay() !== 6; }
+    function eveningLines(d) {
+        if (d.getDay() === 5) return ["한 주 동안 수고했어요! 주말 잘 보내요!", "오늘도 수고했어요! 베로가 응원해요!", "불금이에요! 조심히 퇴근해요!"];
+        return ["오늘도 수고했어요!", "베로가 응원해요!", "오늘 하루도 고생 많았어요", "조심히 퇴근해요! 🐈‍⬛", "내일도 같이 힘내요!"];
+    }
+    function greetLines(d) {
+        if (workday(d) && d.getHours() >= 18) return eveningLines(d);
+        if (d.getHours() < 11) {
+            if (d.getDay() === 1) return ["좋은 아침이에요! 월요일도 힘내요!", "월요일이에요! 이번 주도 같이 힘내요!"];
+            if (d.getDay() === 5) return ["좋은 아침이에요! 오늘은 금요일이에요!", "금요일이에요! 조금만 더 힘내요!"];
+            return ["좋은 아침이에요! ☀️", "오늘도 반가워요!", "베로 기다렸어요!", "오늘도 같이 힘내요!"];
+        }
+        return ["오늘도 반가워요!", "베로 기다렸어요!", "왔어요? 보고 싶었어요!", "오늘도 같이 힘내요!"];
+    }
+    function moodLines(d) {
+        if (state.hunger < 35) return ["배고파요…", "츄르 먹고 싶어요 🥫", "배에서 꼬르륵 소리 나요"];
+        if (state.happiness < 35) return ["심심해요", "놀아주세요! 🪶", "베로랑 놀아요!"];
+        if (d.getHours() >= 22 || d.getHours() < 6) return ["졸려요… 💤", "하암~ 졸려요"];
+        if (workday(d) && d.getHours() >= 18) return eveningLines(d);
+        if (state.hunger < 60) return ["출출해요~", "기분 좋아요!", "오늘도 힘내요!"];
+        return ["기분 좋아요!", "오늘도 힘내요!", "냥냥!", "베로는 여기 있어요!", "사랑해요 💕", "기뻐요!"];
+    }
+    function placeBubble() {
+        if (!bubbleWin) return;
+        const o = window.frame.origin, f = bubbleWin.frame.size;
+        const area = screenArea({ x: o.x + width / 2, y: o.y + height / 2 });
+        const x = Math.max(area.origin.x + 2, Math.min(area.origin.x + area.size.width - f.width - 2, o.x + width / 2 - f.width / 2));
+        const y = Math.min(area.origin.y + area.size.height - f.height - 2, o.y + height - 20);
+        bubbleWin.setFrameOrigin($.NSMakePoint(x, y));
+    }
+    function say(message, seconds) {
+        if (!bubbleOn) return;
+        if (!bubbleWin) {
+            bubbleWin = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 120, 34),
+                Number($.NSWindowStyleMaskBorderless) | Number($.NSWindowStyleMaskNonactivatingPanel), $.NSBackingStoreBuffered, false);
+            bubbleWin.setOpaque(false);
+            bubbleWin.setBackgroundColor($.NSColor.clearColor);
+            bubbleWin.setHasShadow(true);
+            bubbleWin.setHidesOnDeactivate(false);
+            bubbleWin.setIgnoresMouseEvents(true);
+            bubbleWin.setLevel($.NSFloatingWindowLevel);
+            bubbleWin.setCollectionBehavior(Number($.NSWindowCollectionBehaviorCanJoinAllSpaces) | Number($.NSWindowCollectionBehaviorFullScreenAuxiliary));
+            bubbleBox = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, 120, 34));
+            bubbleBox.setWantsLayer(true);
+            bubbleBox.layer.setBackgroundColor($.NSColor.whiteColor.CGColor);
+            bubbleBox.layer.setCornerRadius(12);
+            bubbleBox.layer.setBorderWidth(1);
+            bubbleBox.layer.setBorderColor($.NSColor.colorWithWhiteAlpha(0.85, 1).CGColor);
+            bubbleLabel = $.NSTextField.labelWithString($(""));
+            bubbleLabel.setFont($.NSFont.boldSystemFontOfSize(13));
+            bubbleLabel.setTextColor($.NSColor.colorWithWhiteAlpha(0.13, 1));
+            bubbleBox.addSubview(bubbleLabel);
+            bubbleWin.setContentView(bubbleBox);
+        }
+        bubbleLabel.setStringValue($(message));
+        const fit = bubbleLabel.fittingSize;
+        const w = Math.ceil(fit.width) + 26, h = Math.ceil(fit.height) + 14;
+        bubbleLabel.setFrame($.NSMakeRect(13, 7, Math.ceil(fit.width) + 2, Math.ceil(fit.height)));
+        bubbleWin.setContentSize($.NSMakeSize(w, h));
+        bubbleBox.setFrame($.NSMakeRect(0, 0, w, h));
+        bubbleHideAt = Date.now() + seconds * 1000;
+        placeBubble();
+        bubbleWin.orderFrontRegardless;
+    }
+    function hideBubble() { if (bubbleWin) bubbleWin.orderOut(null); bubbleHideAt = 0; }
+    function eveningDue(d) { return !greetPending && !state.sleeping && workday(d) && d.getHours() >= 18 && d.getHours() < 23 && eveningDay !== dayKey(d); }
+    function bubbleTick(now) {
+        if (bubbleHideAt) { if (now >= bubbleHideAt || menuOpen) hideBubble(); else placeBubble(); }
+        const d = new Date();
+        if (!bubbleOn || menuOpen || start || (now < nextBubble && !eveningDue(d))) return;
+        if (greetPending) {   // 켜질 때 인사
+            greetPending = false;
+            if (workday(d) && d.getHours() >= 18) eveningDay = dayKey(d);
+            say(pick(greetLines(d)), 6);
+        } else if (eveningDue(d)) {   // 평일 오후 6시 이후 첫 격려 (하루 한 번은 꼭)
+            eveningDay = dayKey(d);
+            say(pick(eveningLines(d)), 6);
+        } else if (!state.sleeping) say(pick(moodLines(d)), 5);
+        nextBubble = now + (15 + Math.floor(Math.random() * 11)) * 60000;
+    }
+    function toggleBubble() {
+        bubbleOn = !bubbleOn;
+        const fm = $.NSFileManager.defaultManager;
+        if (bubbleOn) fm.removeItemAtPathError($(bubbleOffPath), null);
+        else { writeText(bubbleOffPath, "1"); hideBubble(); }
+    }
     function tick() {
         const now = Date.now();
         try { pollChat(now); } catch (_) {}
         advance(state, now);
+        try { bubbleTick(now); } catch (_) {}
         if (now >= nextSave) save();
         if (state.sleeping) { draw("sleep"); return; }
         if (menuOpen || start) { draw("idle"); return; }
@@ -167,6 +261,10 @@ function run(argv) {
         nextMove = actionUntil + (action ? 5000 : 6000);
         save();
         draw(state.sleeping ? "sleep" : action || "idle");
+        try {
+            if (name === "feed") say(pick(["맛있어요! 🥫", "기뻐요!", "츄르 최고예요!", "배불러요~ 고마워요!"]), 4);
+            if (name === "play") say(pick(["신나요!", "사랑해요 💕", "재밌어요!", "또 놀아주세요!"]), 4);
+        } catch (_) {}
     }
     function item(title, selector) {
         const entry = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($(title), selector, $(""));
@@ -202,6 +300,9 @@ function run(argv) {
         list.addItem(item("TO-DO", "todo:"));
         list.addItem(item("베로에게 말하기", "chat:"));
         list.addItem($.NSMenuItem.separatorItem);
+        const bubbleItem = item("말풍선 보기", "bubble:");
+        bubbleItem.setState(bubbleOn ? 1 : 0);
+        list.addItem(bubbleItem);
         const auto = item("컴퓨터 켤 때 자동 실행", "autostart:");
         auto.setState(autoOn() ? 1 : 0);   // 켜져 있으면 ✓ 표시
         list.addItem(auto);
@@ -370,6 +471,7 @@ function run(argv) {
             "chatLink:": { types: ["void", ["id"]], implementation: () => startLink() },
             "quit:": { types: ["void", ["id"]], implementation: () => { save(); app.terminate(null); } },
             "autostart:": { types: ["void", ["id"]], implementation: () => toggleAuto() },
+            "bubble:": { types: ["void", ["id"]], implementation: () => toggleBubble() },
             "showCare:": { types: ["void", ["id"]], implementation: sender => openMenu($.NSMakePoint(0, 0), sender) }
         }
     });
