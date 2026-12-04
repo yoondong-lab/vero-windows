@@ -629,6 +629,12 @@ sealed class VeroWindow : Window
         if (!p.WaitForExit(30000)) { try { p.Kill(); } catch (Exception) {} return -1; }
         return p.ExitCode;
     }
+    // 인터넷에서 받은 파일 표시(Zone.Identifier)를 지운다. 이게 남아 있으면 윈도우·회사 보안 프로그램이 실행과 자동 실행을 막는다.
+    static void TryUnblock(string path)
+    {
+        try { File.Delete(path + ":Zone.Identifier"); } catch (Exception) {}
+    }
+
     void CheckUpdate()
     {
         if (Interlocked.Exchange(ref updating, 1) == 1) return;
@@ -653,6 +659,7 @@ sealed class VeroWindow : Window
                 if (entry == null) return;
                 using (var input = entry.Open()) using (var output = File.Create(fresh)) input.CopyTo(output);
             }
+            TryUnblock(fresh);                                       // 받은 새 파일의 인터넷 차단 표시를 지운다
             if (RunExe(fresh, "--self-test") != 0) return;          // 새 파일이 정상인지 점검
             if (RunExe(fresh, "--version") <= AppVersion) return;    // 정말 더 새로운 버전인지 확인
             string old = exe + ".old";
@@ -660,6 +667,7 @@ sealed class VeroWindow : Window
             File.Move(exe, old);                                      // 실행 중인 파일은 지울 수 없지만 이름은 바꿀 수 있다
             try { File.Copy(fresh, exe); }
             catch (Exception) { File.Move(old, exe); return; }        // 바꿔 끼우다 실패하면 원래대로 되돌린다
+            TryUnblock(exe);                                          // 바꿔 끼운 실행 파일의 인터넷 차단 표시를 지운다 → 실행·자동 실행이 막히지 않는다
             Dispatcher.Invoke(() =>
             {
                 Save();
