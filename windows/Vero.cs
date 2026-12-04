@@ -113,7 +113,7 @@ sealed class VeroWindow : Window
     // 그 숫자가 이 앱의 AppVersion보다 크면 압축을 받아 새 Vero.exe를 꺼내고, 새 파일이 스스로 점검(--self-test)과
     // 버전 확인(--version)을 통과할 때만 바꿔 끼운 뒤 새 버전으로 다시 켠다. 중간에 하나라도 실패하면 지금 버전을 그대로 쓴다.
     // 새 버전을 배포할 때: AppVersion을 1 올려 빌드 → 깃허브 새 릴리스(Latest)에 Vero.Windows.zip(+Vero.Mac.zip) 첨부 → 설정 탭 "베로 최신버전"을 같은 숫자로.
-    const int AppVersion = 5;
+    const int AppVersion = 6;
     const string UpdateUrl = "https://script.google.com/macros/s/AKfycbzTAXtrVX6DOxbfx6oDfblYVtyL8BPrq1sACjCVw74UDNL-KYnlc11pXfqRY4eWQGJx/exec";
     static readonly TimeSpan UpdateEvery = TimeSpan.FromHours(6);
     static bool justUpdated;
