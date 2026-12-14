@@ -312,11 +312,20 @@ function run(argv) {
     }
     function openMenu(location, anchor) {
         menuOpen = true;
-        // 최신 macOS(특히 다른 앱이 전체 화면일 때)에서는 백그라운드 앱의 메뉴가 활성화 안 된 상태로는
-        // 뜨지 않고 조용히 무시되는 경우가 있어서, 메뉴를 띄우기 직전에 앱을 먼저 활성화한다.
-        try { app.activateIgnoringOtherApps(true); } catch (_) {}
+        // 베로는 Dock 아이콘 없는 "백그라운드(Accessory)" 앱인데, 최신 macOS 일부 버전에서는
+        // Accessory 앱이 완전히 활성화되지 않은 채로 띄우는 메뉴를 조용히 무시해 버리는 경우가 있다
+        // (다른 앱이 전체 화면일 때 특히 그렇다). activateIgnoringOtherApps만으로는 부족할 때가 있어서,
+        // 메뉴를 띄우는 짧은 순간만 "보통 앱"으로 바꿔서 확실히 활성화한 뒤, 메뉴를 닫으면 다시
+        // Accessory로 되돌린다 (Dock에 아이콘이 아주 잠깐 깜빡이는 정도의 부작용만 있다).
+        try {
+            app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
+            app.activateIgnoringOtherApps(true);
+        } catch (_) {}
         try { menu().popUpMenuPositioningItemAtLocationInView(null, location, anchor); }
-        finally { menuOpen = false; }
+        finally {
+            menuOpen = false;
+            try { app.setActivationPolicy($.NSApplicationActivationPolicyAccessory); } catch (_) {}
+        }
     }
     /* ---------- 베로에게 말하기 ----------
        베로 옆에 작은 대화창을 띄운다. 적은 말은 베로 봇에 보내고, 베로의 답을 대화창에 보여 준다.
