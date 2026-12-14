@@ -37,14 +37,19 @@ jobs:
             Vero.Windows.zip
             win-version.txt
   mac:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Vero.app 서명(애드혹) — 서명이 없으면 맥에서 "손상되었습니다"로 뜬다
+        run: |
+          chmod +x mac/Vero.app/Contents/MacOS/vero
+          xattr -cr mac/Vero.app
+          codesign --force --deep --sign - mac/Vero.app
+          codesign --verify --deep --strict mac/Vero.app
       - name: Vero.Mac.zip 만들기
         env:
           LANG: C.UTF-8
         run: |
-          chmod +x mac/Vero.app/Contents/MacOS/vero
           cd mac && zip -r -X ../Vero.Mac.zip "필독_먼저 읽어 주세요.txt" Vero.app && cd ..
           grep -A1 '<key>CFBundleVersion</key>' mac/Vero.app/Contents/Info.plist | grep -o '[0-9]\+' | head -1 | tr -d '\n' > mac-version.txt
       - uses: actions/upload-artifact@v4
