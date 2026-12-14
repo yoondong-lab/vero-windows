@@ -83,7 +83,6 @@ function run(argv) {
     let animation = "";
     let start = null;
     let moved = false;
-    let menuOpen = false;
     const width = 166;
     const height = 180;
     const art = {};
@@ -207,9 +206,9 @@ function run(argv) {
     function hideBubble() { if (bubbleWin) bubbleWin.orderOut(null); bubbleHideAt = 0; }
     function eveningDue(d) { return !greetPending && !state.sleeping && workday(d) && d.getHours() >= 18 && d.getHours() < 23 && eveningDay !== dayKey(d); }
     function bubbleTick(now) {
-        if (bubbleHideAt) { if (now >= bubbleHideAt || menuOpen) hideBubble(); else placeBubble(); }
+        if (bubbleHideAt) { if (now >= bubbleHideAt || careOpen) hideBubble(); else placeBubble(); }
         const d = new Date();
-        if (!bubbleOn || menuOpen || start || (now < nextBubble && !eveningDue(d))) return;
+        if (!bubbleOn || careOpen || start || (now < nextBubble && !eveningDue(d))) return;
         if (greetPending) {   // 켜질 때 인사
             greetPending = false;
             if (workday(d) && d.getHours() >= 18) eveningDay = dayKey(d);
@@ -233,7 +232,7 @@ function run(argv) {
         try { bubbleTick(now); } catch (_) {}
         if (now >= nextSave) save();
         if (state.sleeping) { draw("sleep"); return; }
-        if (menuOpen || start) { draw("idle"); return; }
+        if (careOpen || start) { draw("idle"); return; }
         if (action && now < actionUntil) { draw(action); return; }
         const origin = window.frame.origin;
         const area = screenArea({ x: origin.x + width / 2, y: origin.y + height / 2 });
@@ -266,66 +265,86 @@ function run(argv) {
             if (name === "play") say(pick(["신나요!", "사랑해요 💕", "재밌어요!", "또 놀아주세요!"]), 4);
         } catch (_) {}
     }
-    function item(title, selector) {
-        const entry = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($(title), selector, $(""));
-        if (selector) entry.setTarget(task);
-        return entry;
+    // 베로 메뉴: 예전에는 NSMenu(오른쪽 클릭하면 뜨는 작은 메뉴)로 만들었는데, 최신 macOS 일부 버전에서
+    // 백그라운드(Accessory) 앱이 띄우는 NSMenu 팝업 자체를 조용히 무시해 버리는 문제가 있었다(활성화를
+    // 강제해도 소용없음). 그래서 메뉴 대신, 이미 멀쩡히 잘 작동하던 "베로에게 말하기" 창과 똑같은 방식
+    // (평범한 NSPanel + 버튼)으로 바꿨다 — 이 방식은 드래그처럼 이미 확실히 동작이 확인된 것과 같은
+    // 종류의 창이라 훨씬 안정적이다.
+    let careWin = null, careOpen = false, careHunger = null, careHungerBar = null,
+        careHappy = null, careHappyBar = null, careSleepBtn = null, careBubbleChk = null, careAutoChk = null;
+    function careLabel(text, y, w) {
+        const l = $.NSTextField.labelWithString($(text));
+        l.setFrame($.NSMakeRect(14, y, w, 16));
+        return l;
     }
-    function meter(label, value) {
-        const entry = item(label, null);
-        const panel = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, 196, 35));
-        const caption = $.NSTextField.labelWithString($(label + "   " + Math.round(value) + "/100"));
-        caption.setFrame($.NSMakeRect(14, 17, 165, 16));
-        panel.addSubview(caption);
-        const gauge = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(14, 5, 165, 9));
-        gauge.setIndeterminate(false);
-        gauge.setMinValue(0);
-        gauge.setMaxValue(100);
-        gauge.setDoubleValue(value);
-        panel.addSubview(gauge);
-        entry.setView(panel);
-        return entry;
+    function careBar(y, w) {
+        const g = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(14, y, w, 8));
+        g.setIndeterminate(false);
+        g.setMinValue(0);
+        g.setMaxValue(100);
+        return g;
     }
-    function menu() {
+    function careButton(title, action, y, w) {
+        const b = $.NSButton.buttonWithTitleTargetAction($(title), task, action);
+        b.setFrame($.NSMakeRect(14, y, w, 26));
+        return b;
+    }
+    function careCheckbox(title, action, y, w) {
+        const b = $.NSButton.alloc.init;
+        b.setButtonType($.NSButtonTypeSwitch);
+        b.setTitle($(title));
+        b.setTarget(task);
+        b.setAction(action);
+        b.setFrame($.NSMakeRect(14, y, w, 22));
+        return b;
+    }
+    function buildCareWin() {
+        const cw = 220, w = cw - 28;
+        careWin = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, cw, 10),
+            Number($.NSWindowStyleMaskTitled) | Number($.NSWindowStyleMaskClosable), $.NSBackingStoreBuffered, false);
+        careWin.setTitle($("베로 키우기"));
+        careWin.setLevel($.NSFloatingWindowLevel);
+        careWin.setReleasedWhenClosed(false);
+        careWin.setHidesOnDeactivate(false);
+        careWin.setCollectionBehavior(Number($.NSWindowCollectionBehaviorCanJoinAllSpaces) | Number($.NSWindowCollectionBehaviorFullScreenAuxiliary));
+        const content = careWin.contentView;
+        let y = 14;
+        const quitBtn = careButton("게임 종료", "quit:", y, w); content.addSubview(quitBtn); y += 32;
+        careAutoChk = careCheckbox("컴퓨터 켤 때 자동 실행", "autostart:", y, w); content.addSubview(careAutoChk); y += 24;
+        careBubbleChk = careCheckbox("말풍선 보기", "bubble:", y, w); content.addSubview(careBubbleChk); y += 30;
+        content.addSubview(careButton("베로에게 말하기", "chat:", y, w)); y += 32;
+        content.addSubview(careButton("TO-DO", "todo:", y, w)); y += 36;
+        careSleepBtn = careButton("재우기", "sleep:", y, w); content.addSubview(careSleepBtn); y += 32;
+        content.addSubview(careButton("놀아주기", "play:", y, w)); y += 32;
+        content.addSubview(careButton("츄르 주기", "feed:", y, w)); y += 36;
+        careHappyBar = careBar(y, w); content.addSubview(careHappyBar); y += 18;
+        careHappy = careLabel("행복", y, w); content.addSubview(careHappy); y += 22;
+        careHungerBar = careBar(y, w); content.addSubview(careHungerBar); y += 18;
+        careHunger = careLabel("배고픔", y, w); content.addSubview(careHunger); y += 22;
+        careWin.setContentSize($.NSMakeSize(cw, y + 10));
+    }
+    function refreshCare() {
         advance(state, Date.now());
-        const list = $.NSMenu.alloc.initWithTitle($("베로 키우기"));
-        list.setAutoenablesItems(false);
-        list.addItem(meter("배고픔", state.hunger));
-        list.addItem(meter("행복", state.happiness));
-        list.addItem($.NSMenuItem.separatorItem);
-        list.addItem(item("츄르 주기", "feed:"));
-        list.addItem(item("놀아주기", "play:"));
-        list.addItem(item(state.sleeping ? "깨우기" : "재우기", "sleep:"));
-        list.addItem($.NSMenuItem.separatorItem);
-        list.addItem(item("TO-DO", "todo:"));
-        list.addItem(item("베로에게 말하기", "chat:"));
-        list.addItem($.NSMenuItem.separatorItem);
-        const bubbleItem = item("말풍선 보기", "bubble:");
-        bubbleItem.setState(bubbleOn ? 1 : 0);
-        list.addItem(bubbleItem);
-        const auto = item("컴퓨터 켤 때 자동 실행", "autostart:");
-        auto.setState(autoOn() ? 1 : 0);   // 켜져 있으면 ✓ 표시
-        list.addItem(auto);
-        list.addItem($.NSMenuItem.separatorItem);
-        list.addItem(item("게임 종료", "quit:"));
-        return list;
+        careHunger.setStringValue($("배고픔   " + Math.round(state.hunger) + "/100"));
+        careHungerBar.setDoubleValue(state.hunger);
+        careHappy.setStringValue($("행복   " + Math.round(state.happiness) + "/100"));
+        careHappyBar.setDoubleValue(state.happiness);
+        careSleepBtn.setTitle($(state.sleeping ? "깨우기" : "재우기"));
+        careBubbleChk.setState(bubbleOn ? 1 : 0);
+        careAutoChk.setState(autoOn() ? 1 : 0);
     }
-    function openMenu(location, anchor) {
-        menuOpen = true;
-        // 베로는 Dock 아이콘 없는 "백그라운드(Accessory)" 앱인데, 최신 macOS 일부 버전에서는
-        // Accessory 앱이 완전히 활성화되지 않은 채로 띄우는 메뉴를 조용히 무시해 버리는 경우가 있다
-        // (다른 앱이 전체 화면일 때 특히 그렇다). activateIgnoringOtherApps만으로는 부족할 때가 있어서,
-        // 메뉴를 띄우는 짧은 순간만 "보통 앱"으로 바꿔서 확실히 활성화한 뒤, 메뉴를 닫으면 다시
-        // Accessory로 되돌린다 (Dock에 아이콘이 아주 잠깐 깜빡이는 정도의 부작용만 있다).
-        try {
-            app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
-            app.activateIgnoringOtherApps(true);
-        } catch (_) {}
-        try { menu().popUpMenuPositioningItemAtLocationInView(null, location, anchor); }
-        finally {
-            menuOpen = false;
-            try { app.setActivationPolicy($.NSApplicationActivationPolicyAccessory); } catch (_) {}
-        }
+    function toggleCare() {
+        if (!careWin) buildCareWin();
+        if (careOpen) { careWin.orderOut(null); careOpen = false; return; }
+        refreshCare();
+        const pet = window.frame, area = screenArea({ x: pet.origin.x + width / 2, y: pet.origin.y + height / 2 }), size = careWin.frame.size;
+        const x = Math.max(area.origin.x + 4, Math.min(pet.origin.x + width - size.width, area.origin.x + area.size.width - size.width - 4));
+        let y = pet.origin.y + height - 10;
+        if (y + size.height > area.origin.y + area.size.height) y = Math.max(area.origin.y + 4, pet.origin.y - size.height + 10);
+        careWin.setFrameOrigin($.NSMakePoint(x, y));
+        try { app.activateIgnoringOtherApps(true); } catch (_) {}
+        careWin.makeKeyAndOrderFront(null);
+        careOpen = true;
     }
     /* ---------- 베로에게 말하기 ----------
        베로 옆에 작은 대화창을 띄운다. 적은 말은 베로 봇에 보내고, 베로의 답을 대화창에 보여 준다.
@@ -484,7 +503,7 @@ function run(argv) {
             "quit:": { types: ["void", ["id"]], implementation: () => { save(); app.terminate(null); } },
             "autostart:": { types: ["void", ["id"]], implementation: () => toggleAuto() },
             "bubble:": { types: ["void", ["id"]], implementation: () => toggleBubble() },
-            "showCare:": { types: ["void", ["id"]], implementation: sender => openMenu($.NSMakePoint(0, 0), sender) }
+            "showCare:": { types: ["void", ["id"]], implementation: () => toggleCare() }
         }
     });
     ObjC.registerSubclass({
@@ -509,7 +528,7 @@ function run(argv) {
             } },
             "mouseUp:": { types: ["void", ["id"]], implementation: event => {
                 start = null;
-                if (!moved) openMenu(event.locationInWindow, view);
+                if (!moved) toggleCare();
                 else {
                     const origin = window.frame.origin;
                     window.setFrameOrigin(clamp(origin, screenArea($.NSEvent.mouseLocation)));
@@ -517,7 +536,7 @@ function run(argv) {
                     moveUntil = 0;
                 }
             } },
-            "rightMouseUp:": { types: ["void", ["id"]], implementation: event => openMenu(event.locationInWindow, view) }
+            "rightMouseUp:": { types: ["void", ["id"]], implementation: () => toggleCare() }
         }
     });
     task = $.VeroMacActions.alloc.init;
