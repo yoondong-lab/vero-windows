@@ -312,6 +312,9 @@ function run(argv) {
     }
     function openMenu(location, anchor) {
         menuOpen = true;
+        // 최신 macOS(특히 다른 앱이 전체 화면일 때)에서는 백그라운드 앱의 메뉴가 활성화 안 된 상태로는
+        // 뜨지 않고 조용히 무시되는 경우가 있어서, 메뉴를 띄우기 직전에 앱을 먼저 활성화한다.
+        try { app.activateIgnoringOtherApps(true); } catch (_) {}
         try { menu().popUpMenuPositioningItemAtLocationInView(null, location, anchor); }
         finally { menuOpen = false; }
     }
