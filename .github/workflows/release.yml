@@ -43,14 +43,20 @@ jobs:
       - name: Vero.app 서명(애드혹) — 서명이 없으면 맥에서 "손상되었습니다"로 뜬다
         run: |
           chmod +x mac/Vero.app/Contents/MacOS/vero
+          chmod +x "mac/설치_먼저실행.command"
           xattr -cr mac/Vero.app
           codesign --force --deep --sign - mac/Vero.app
           codesign --verify --deep --strict mac/Vero.app
+      # ⚠ 애드혹 서명만으로는 부족하다: 인터넷(슬랙/브라우저)으로 받은 파일에는 macOS가
+      # "다운로드됨" 표시(com.apple.quarantine)를 붙이는데, 이 표시가 있으면 공식 개발자
+      # 인증(노터라이즈) 없는 앱은 서명 여부와 상관없이 "손상되었습니다"로 막아버린다.
+      # 그래서 압축 안에 더블클릭용 설치 스크립트(설치_먼저실행.command)를 같이 넣어서,
+      # 사용자가 터미널에 아무것도 입력하지 않고 더블클릭 한 번으로 그 표시를 지우고 실행하게 한다.
       - name: Vero.Mac.zip 만들기
         env:
           LANG: C.UTF-8
         run: |
-          cd mac && zip -r -X ../Vero.Mac.zip "필독_먼저 읽어 주세요.txt" Vero.app && cd ..
+          cd mac && zip -r -X ../Vero.Mac.zip "필독_먼저 읽어 주세요.txt" "설치_먼저실행.command" Vero.app && cd ..
           grep -A1 '<key>CFBundleVersion</key>' mac/Vero.app/Contents/Info.plist | grep -o '[0-9]\+' | head -1 | tr -d '\n' > mac-version.txt
       - uses: actions/upload-artifact@v4
         with:
