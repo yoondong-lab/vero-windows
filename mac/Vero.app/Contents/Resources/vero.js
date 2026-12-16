@@ -44,7 +44,7 @@ function applyCare(state, action, now) {
     }
 }
 
-function run(argv) {
+function main(argv) {
     ObjC.import("AppKit");
     ObjC.import("Foundation");
     const resources = argv[0];
@@ -570,3 +570,35 @@ function run(argv) {
     timer.invalidate;
 }
 
+
+// 베로가 켜지다가 예상 못한 오류로 조용히 꺼지면(화면에 아무 표시도 없이), 사람이 바로 알 수 있도록
+// 화면에 알림창을 띄우고 같은 폴더에 vero_error.log로도 남긴다. (macOS 버전이 바뀌며 생기는 문제 등 대비용)
+function run(argv) {
+    try {
+        main(argv);
+    } catch (e) {
+        const msg = (e && (e.message || String(e))) || String(e);
+        try {
+            ObjC.import("AppKit");
+            ObjC.import("Foundation");
+            const savePath = argv && argv[1];
+            if (savePath) {
+                const dir = savePath.replace(/\/[^\/]*$/, "");
+                const log = dir + "/vero_error.log";
+                const fm = $.NSFileManager.defaultManager;
+                let existing = "";
+                if (fm.fileExistsAtPath($(log))) {
+                    const read = $.NSString.stringWithContentsOfFileEncodingError($(log), $.NSUTF8StringEncoding, null);
+                    try { existing = ObjC.unwrap(read) || ""; } catch (_) {}
+                }
+                const entry = new Date().toString() + "\n" + msg + "\n" + ((e && e.stack) ? e.stack + "\n" : "") + "\n";
+                $(existing + entry).writeToFileAtomicallyEncodingError($(log), true, $.NSUTF8StringEncoding, null);
+            }
+            const a = $.NSAlert.alloc.init;
+            a.messageText = "베로를 켜는 중 문제가 생겼어요";
+            a.informativeText = msg + "\n\n이 창을 스크린샷으로 남겨서 전달해 주시면 빠르게 고칠게요.";
+            a.addButtonWithTitle("확인");
+            a.runModal;
+        } catch (_) {}
+    }
+}

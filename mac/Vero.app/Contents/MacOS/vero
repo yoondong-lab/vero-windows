@@ -106,8 +106,16 @@ PLIST
     fi
     ;;
 esac
-/usr/bin/osascript -l JavaScript "$contents/Resources/vero.js" "$contents/Resources" "$base/care.json" &
+runlog="$base/vero_run.log"
+{ echo "---- $(date) ----"; } >> "$runlog" 2>/dev/null
+/usr/bin/osascript -l JavaScript "$contents/Resources/vero.js" "$contents/Resources" "$base/care.json" >> "$runlog" 2>&1 &
 pet=$!
+sleep 2
+if ! kill -0 "$pet" 2>/dev/null; then    # 2초 안에 바로 꺼졌으면(= 못 뜬 것) 로그 파일을 바로 열어 보여준다
+  /usr/bin/open -a TextEdit "$runlog" 2>/dev/null
+  rm -f "$lock"; trap - EXIT
+  exit 1
+fi
 next=0
 [ "${VERO_JUST_UPDATED:-}" = 1 ] && next=$(( $(date +%s) + CHECK_EVERY ))
 while kill -0 "$pet" 2>/dev/null; do
