@@ -23,7 +23,11 @@ log "실행 위치: $app"
 case "$app" in
   /Applications/*|"$HOME"/Applications/*) ;;
   *)
-    if [ "${VERO_MOVED:-}" != 1 ]; then
+    # v12: 응용 프로그램 폴더로 옮겨서 다시 켜는 단계(open -n) 이후로 로그가 전혀 안 남는 현상이 있어,
+    # 원인이 '옮기기'에 있는지 vero.js 자체에 있는지 가르기 위해 이번 버전은 잠시 이동을 건너뛰고
+    # 지금 자리에서 바로 켠다. (자동 업데이트만 이번엔 안 됨 — 확인되면 되살릴 예정)
+    log "이번 진단 버전은 응용 프로그램 폴더 이동을 건너뛰고 지금 자리에서 바로 켭니다"
+    if false && [ "${VERO_MOVED:-}" != 1 ]; then
       dest="/Applications"
       [ -w "$dest" ] || { dest="$HOME/Applications"; mkdir -p "$dest"; }
       target="$dest/Vero.app"
