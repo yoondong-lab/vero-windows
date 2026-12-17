@@ -65,16 +65,21 @@ if ! (set -C; printf '%s\n' "$$" > "$lock") 2>/dev/null; then
   old=$(cat "$lock" 2>/dev/null || true)
   log "다른 베로가 이미 떠 있는 것으로 보임 (lock pid=$old)"
   case "$old" in
-    ''|*[!0-9]*) log "lock 내용이 이상해서 종료"; exit 0 ;;
+    ''|*[!0-9]*) ;;
     *)
       if kill -0 "$old" 2>/dev/null; then
         ps_line=$(/bin/ps -p "$old" -o comm= 2>/dev/null || echo "?")
-        log "pid $old 가 실제로 살아 있음 (명령: $ps_line) → 중복 실행 방지로 종료. 베로가 안 보이면 이 pid가 베로가 아닐 수 있음"
-        exit 0
+        # v13: 예전엔 여기서 조용히 종료했는데, 그러면 꼬여서 안 죽고 계속 자리만 차지하는
+        # 예전 베로 하나 때문에 이후로 영원히 새 베로가 아예 못 뜨는 문제가 있었다.
+        # 지금 베로가 아예 안 뜨고 있는 상황에서는 "이미 떠 있다"는 가정 자체가 틀렸을 가능성이 높으니,
+        # 조용히 포기하지 말고 그 pid를 강제로 정리하고 새로 켠다.
+        log "pid $old (명령: $ps_line) 를 강제 종료하고 새로 켭니다"
+        kill -9 "$old" 2>/dev/null
+        sleep 1
       fi
-      log "lock의 pid $old 는 이미 죽어 있음 → lock 지우고 계속 진행"
       ;;
   esac
+  /usr/bin/pkill -9 -f "$contents/Resources/vero.js" 2>/dev/null   # 남아있을 수 있는 베로 화면 자체도 같이 정리
   rm -f "$lock"
   (set -C; printf '%s\n' "$$" > "$lock") 2>/dev/null || { log "lock 다시 만들기 실패 → 종료"; exit 0; }
 fi
