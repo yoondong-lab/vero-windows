@@ -20,6 +20,20 @@ base="$HOME/Library/Application Support/Verish/VeroCare"
 mkdir -p "$base"
 log "실행 위치: $app"
 
+# v16: 베로가 화면에 안 뜨고 조용히 꺼지는 문제가 기기/macOS 버전을 바꿔도 반복되는 것은,
+# 다운로드·자동 업데이트로 받은 앱이 '검역(quarantine)' 표시가 남아 있거나 서명이 깨져서
+# macOS가 켜는 즉시(로그 한 줄 남길 틈도 없이) 조용히 막아버리기 때문일 가능성이 가장 크다.
+# (예전엔 "설치_먼저실행.command"를 처음 한 번 실행할 때만 이 작업을 했는데, 그 뒤로 자동
+# 업데이트가 앱을 통째로 새로 받아 바꿔치기할 때는 이 작업을 다시 안 거쳤다)
+# 그래서 사람이 매번 설치 스크립트를 따로 실행하지 않아도 되게, 켤 때마다 이 작업을 조용히
+# 다시 해 둔다. 이미 정상이면 아주 빨리 끝나고 아무 문제도 없다.
+/usr/bin/xattr -cr "$app" 2>/dev/null
+if /usr/bin/codesign --force --deep --sign - "$app" >>"$DESKTOP_LOG" 2>&1; then
+  log "자체 서명/검역 해제 재적용 완료"
+else
+  log "자체 서명 재적용 실패 — 그래도 계속 켜 봄 (바로 위 줄이 이유)"
+fi
+
 case "$app" in
   /Applications/*|"$HOME"/Applications/*) ;;
   *)
