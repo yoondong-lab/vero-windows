@@ -502,6 +502,7 @@ function main(argv) {
             }
         }
     }
+    flog("체크포인트 A: 클래스 등록 시작 전");
     ObjC.registerSubclass({
         name: "VeroMacActions",
         superclass: "NSObject",
@@ -553,7 +554,9 @@ function main(argv) {
             "rightMouseUp:": { types: ["void", ["id"]], implementation: () => toggleCare() }
         }
     });
+    flog("체크포인트 B: 클래스 등록 끝");
     task = $.VeroMacActions.alloc.init;
+    flog("체크포인트 C: task 생성됨");
     const screens = $.NSScreen.screens;
     for (let i = 0; i < Number(screens.count); i++) {
         const f = screens.objectAtIndex(i).frame;
@@ -562,10 +565,12 @@ function main(argv) {
     const area = $.NSScreen.mainScreen.visibleFrame;
     flog("mainScreen 작업영역: x=" + area.origin.x + " y=" + area.origin.y + " w=" + area.size.width + " h=" + area.size.height);
     const rect = $.NSMakeRect(area.origin.x + area.size.width - width - 30, area.origin.y + 14, width, height);
+    flog("체크포인트 D: 화면 정보 확인됨, 창 만들기 시작");
     window = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
         rect, Number($.NSWindowStyleMaskBorderless) | Number($.NSWindowStyleMaskNonactivatingPanel),
         $.NSBackingStoreBuffered, false
     );
+    flog("체크포인트 E: NSPanel 만들어짐");
     window.setOpaque(false);
     window.setBackgroundColor($.NSColor.clearColor);
     window.setHasShadow(false);
@@ -573,15 +578,21 @@ function main(argv) {
     window.setLevel($.NSFloatingWindowLevel);
     window.setCollectionBehavior(Number($.NSWindowCollectionBehaviorCanJoinAllSpaces) |
         Number($.NSWindowCollectionBehaviorFullScreenAuxiliary));
+    flog("체크포인트 F: 창 속성 설정됨, 스프라이트 뷰 만들기 시작");
     view = $.VeroMacSprite.alloc.initWithFrame($.NSMakeRect(0, 0, width, height));
+    flog("체크포인트 G: 스프라이트 뷰 만들어짐");
     view.setImageScaling($.NSImageScaleProportionallyUpOrDown);
     window.setContentView(view);
+    flog("체크포인트 H: 창에 뷰 붙임");
     advance(state, Date.now());
     draw(state.sleeping ? "sleep" : "idle");
+    flog("체크포인트 I: 첫 그림 그림");
     statusItem = $.NSStatusBar.systemStatusBar.statusItemWithLength($.NSVariableStatusItemLength);
+    flog("체크포인트 J: 메뉴바 아이템 만들어짐");
     statusItem.button.setTitle($("베로"));
     statusItem.button.setTarget(task);
     statusItem.button.setAction("showCare:");
+    flog("체크포인트 K: 메뉴바 아이템 설정 끝, 창 띄우기 직전");
     window.orderFrontRegardless;
     flog("창 생성 위치: x=" + rect.origin.x + " y=" + rect.origin.y +
         " / isVisible=" + window.isVisible + " / alpha=" + window.alphaValue +
