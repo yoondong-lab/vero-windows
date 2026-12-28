@@ -188,7 +188,7 @@ confirm_shown() {   # $1 = pid, $2 = 표시 파일 경로, $3 = 기다릴 횟수
 
 /usr/bin/osascript -l JavaScript "$contents/Resources/vero.js" "$contents/Resources" "$base/care.json" >> "$DESKTOP_LOG" 2>&1 &
 pet=$!
-if confirm_shown "$pet" "$base/shown.flag" 10; then
+if confirm_shown "$pet" "$base/shown.flag" 40; then
   log "베로(기본 모습) 화면에 뜬 것 확인됨 (pid $pet)"
 else
   log "베로(기본 모습)가 화면에 떴다는 확인을 못 함 — 더 단순한 대체 창으로 전환"
@@ -196,7 +196,7 @@ else
   append_crash_report_if_any
   /usr/bin/osascript -l JavaScript "$contents/Resources/vero-fallback.js" "$contents/Resources" "$base/care.json" >> "$DESKTOP_LOG" 2>&1 &
   pet=$!
-  if confirm_shown "$pet" "$base/shown-fallback.flag" 10; then
+  if confirm_shown "$pet" "$base/shown-fallback.flag" 30; then
     log "대체 창은 화면에 뜬 것 확인됨 (pid $pet)"
   else
     log "대체 창마저 확인 안 됨 — 마지막 수단으로 평범한 알림창을 반복해서 띄움"
