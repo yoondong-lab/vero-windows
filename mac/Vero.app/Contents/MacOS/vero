@@ -229,5 +229,17 @@ wait "$pet" 2>/dev/null
 ec=$?
 log "베로 화면 종료됨 (종료코드 $ec)"
 append_crash_report_if_any
+# v21: 종료코드가 128보다 크면 신호로 죽은 것(세그폴트 등 진짜 충돌)이라는 뜻이다.
+# 사람이 "게임 종료"를 눌러서 나간 경우(ec=0)에는 재시작하지 않고, 충돌한 경우에만
+# 최대 5번까지 자동으로 다시 켠다 — "안 뜨면 다시 깔아라"가 아니라 알아서 복구한다.
+if [ "$ec" -gt 128 ]; then
+  n=${VERO_CRASH_RESTARTS:-0}
+  if [ "$n" -lt 5 ]; then
+    log "충돌로 보여 자동으로 다시 켭니다 ($(( n + 1 ))번째 자동 재시작)"
+    rm -f "$lock"; trap - EXIT
+    VERO_CRASH_RESTARTS=$((n + 1)) exec "$app/Contents/MacOS/vero"
+  fi
+  log "반복 충돌로 자동 재시작을 멈춥니다 — 로그를 열어 둡니다"
+fi
 /usr/bin/open -a TextEdit "$DESKTOP_LOG" 2>/dev/null
 exit 0

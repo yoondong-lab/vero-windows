@@ -5,6 +5,11 @@ const TODO_URL = "https://script.google.com/macros/s/AKfycbxdedl_qtP6AQD8_qCttzh
 // 베로에게 말하기: 베로 봇 웹앱 주소(대화·연결)와 할 일 창 주소(처음 한 번 회사 구글 계정 연결)
 const BOT_URL = "https://script.google.com/macros/s/AKfycbzTAXtrVX6DOxbfx6oDfblYVtyL8BPrq1sACjCVw74UDNL-KYnlc11pXfqRY4eWQGJx/exec";
 const PAGE_URL = TODO_URL.split("?")[0];
+// v21: 블록(함수)으로 등록한 타이머/이벤트 콜백이 약 20여 초 뒤 세그폴트(종료코드 139)로
+// 죽는 현상이 확인됐다. JXA에서 블록으로 넘긴 JS 함수를 자바스크립트 엔진이 "아무도 안 쓴다"고
+// 보고 정리(가비지 컬렉션)해버려서, 네이티브 쪽이 이미 사라진 함수를 부르다가 죽는 것으로 보인다.
+// 그래서 콜백 함수와 타이머·모니터 객체를 전부 이 배열에 붙잡아 둬서 절대 정리되지 않게 한다.
+const KEEP_ALIVE = [];
 
 function restoreState(raw, now) {
     const fresh = { hunger: 100, happiness: 100, sleeping: false, updated: now };
@@ -560,7 +565,7 @@ function main(argv) {
     const LEFT_DOWN = 1, LEFT_UP = 2, LEFT_DRAG = 6, RIGHT_UP = 4;
     const mask = Number($.NSEventMaskLeftMouseDown) | Number($.NSEventMaskLeftMouseDragged) |
         Number($.NSEventMaskLeftMouseUp) | Number($.NSEventMaskRightMouseUp);
-    $.NSEvent.addLocalMonitorForEventsMatchingMaskHandler(mask, (event) => {
+    function onMouseEvent(event) {
         try {
             const w = event.window;
             if (!w) return event;
@@ -594,12 +599,20 @@ function main(argv) {
             }
         } catch (_) {}
         return event;
-    });
+    }
+    KEEP_ALIVE.push(onMouseEvent);
+    const monitor = $.NSEvent.addLocalMonitorForEventsMatchingMaskHandler(mask, onMouseEvent);
+    KEEP_ALIVE.push(monitor);
     flog("체크포인트 J: 이벤트 모니터 등록됨 (새 클래스 없음)");
 
     // 반복 동작(tick)도 블록 기반 타이머로: 새 클래스가 필요 없다.
-    const timer = $.NSTimer.scheduledTimerWithTimeIntervalRepeatsBlock(0.125, true, (t) => { try { tick(); } catch (_) {} });
-    flog("체크포인트 K: 타이머 등록됨, 실행 루프 진입");
+    function onTick(t) { try { tick(); } catch (_) {} }
+    KEEP_ALIVE.push(onTick);
+    const timer = $.NSTimer.scheduledTimerWithTimeIntervalRepeatsBlock(0.125, true, onTick);
+    KEEP_ALIVE.push(timer);
+    // 창·뷰 등 핵심 객체도 함께 붙잡아 둔다 (혹시 모를 조기 정리 방지)
+    KEEP_ALIVE.push(window, view, app, state, art);
+    flog("체크포인트 K: 타이머 등록됨 (콜백 "+ KEEP_ALIVE.length +"개 붙잡아 둠), 실행 루프 진입");
     app.run;
     timer.invalidate;
 }

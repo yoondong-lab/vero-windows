@@ -75,7 +75,9 @@ function run(argv) {
     } catch (_) {}
 
     const LEFT_UP = 2;
-    $.NSEvent.addLocalMonitorForEventsMatchingMaskHandler(Number($.NSEventMaskLeftMouseUp), (event) => {
+    // v21: 블록으로 넘긴 콜백이 나중에 가비지 컬렉션돼 죽는 문제 방지 — 끝까지 붙잡아 둔다.
+    const KEEP_ALIVE = [];
+    function onMouseUp(event) {
         try {
             if (event.window && event.window.isEqual(window) && Number(event.type) === LEFT_UP) {
                 const p = content.convertPointFromView(event.locationInWindow, null);
@@ -87,8 +89,11 @@ function run(argv) {
             }
         } catch (_) {}
         return event;
-    });
-    flog("이벤트 모니터 등록됨");
+    }
+    KEEP_ALIVE.push(onMouseUp);
+    const monitor = $.NSEvent.addLocalMonitorForEventsMatchingMaskHandler(Number($.NSEventMaskLeftMouseUp), onMouseUp);
+    KEEP_ALIVE.push(monitor, window, content, app);
+    flog("이벤트 모니터 등록됨 (콜백 " + KEEP_ALIVE.length + "개 붙잡아 둠)");
 
     app.run;
 }
