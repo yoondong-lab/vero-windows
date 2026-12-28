@@ -44,8 +44,6 @@ function applyCare(state, action, now) {
     }
 }
 
-// v14 진단용: 화면에 안 보이는 문제가 계속돼서, 베로_로그.txt(셸이 stderr를 받아 적는 파일)에
-// 이미지가 제대로 실렸는지·화면이 몇 개인지·창이 진짜 보이는 상태인지를 바로 남긴다.
 function flog(msg) {
     try {
         const line = new Date().toTimeString().slice(0, 8) + " [vero.js] " + msg + "\n";
@@ -53,6 +51,7 @@ function flog(msg) {
         $.NSFileHandle.fileHandleWithStandardError.writeData(data);
     } catch (_) {}
 }
+
 function main(argv) {
     ObjC.import("AppKit");
     ObjC.import("Foundation");
@@ -90,7 +89,7 @@ function main(argv) {
     let direction = 1;
     let frame = 0;
     let animation = "";
-    let start = null;
+    let dragStart = null;
     let moved = false;
     const width = 166;
     const height = 180;
@@ -117,7 +116,7 @@ function main(argv) {
 
     const app = $.NSApplication.sharedApplication;
     app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
-    let window, view, task, statusItem;
+    let window, view;
     function screenArea(point) {
         const screens = $.NSScreen.screens;
         for (let index = 0; index < Number(screens.count); index++) {
@@ -222,7 +221,7 @@ function main(argv) {
     function bubbleTick(now) {
         if (bubbleHideAt) { if (now >= bubbleHideAt || careOpen) hideBubble(); else placeBubble(); }
         const d = new Date();
-        if (!bubbleOn || careOpen || start || (now < nextBubble && !eveningDue(d))) return;
+        if (!bubbleOn || careOpen || dragStart || (now < nextBubble && !eveningDue(d))) return;
         if (greetPending) {   // 켜질 때 인사
             greetPending = false;
             if (workday(d) && d.getHours() >= 18) eveningDay = dayKey(d);
@@ -246,7 +245,7 @@ function main(argv) {
         try { bubbleTick(now); } catch (_) {}
         if (now >= nextSave) save();
         if (state.sleeping) { draw("sleep"); return; }
-        if (careOpen || start) { draw("idle"); return; }
+        if (careOpen || dragStart) { draw("idle"); return; }
         if (action && now < actionUntil) { draw(action); return; }
         const origin = window.frame.origin;
         const area = screenArea({ x: origin.x + width / 2, y: origin.y + height / 2 });
@@ -279,13 +278,32 @@ function main(argv) {
             if (name === "play") say(pick(["신나요!", "사랑해요 💕", "재밌어요!", "또 놀아주세요!"]), 4);
         } catch (_) {}
     }
-    // 베로 메뉴: 예전에는 NSMenu(오른쪽 클릭하면 뜨는 작은 메뉴)로 만들었는데, 최신 macOS 일부 버전에서
-    // 백그라운드(Accessory) 앱이 띄우는 NSMenu 팝업 자체를 조용히 무시해 버리는 문제가 있었다(활성화를
-    // 강제해도 소용없음). 그래서 메뉴 대신, 이미 멀쩡히 잘 작동하던 "베로에게 말하기" 창과 똑같은 방식
-    // (평범한 NSPanel + 버튼)으로 바꿨다 — 이 방식은 드래그처럼 이미 확실히 동작이 확인된 것과 같은
-    // 종류의 창이라 훨씬 안정적이다.
+
+    // v20: 이 회사 맥에서 "ObjC.registerSubclass"(새 클래스를 그 자리에서 만드는 동작)가
+    // 20초가 지나도 끝나지 않는 현상이 확인됐다 (체크포인트 A에서 멈추고 B가 영영 안 찍힘).
+    // 보안 소프트웨어가 이런 동적 클래스 생성을 "수상한 동작"으로 보고 막는 것으로 보인다.
+    // 그래서 이번 버전은 ObjC.registerSubclass를 아예 쓰지 않는다 — 버튼 대신 평범한
+    // 네모 모양(배경 있는 뷰 + 글자)을 만들고, 클릭은 NSEvent의 "로컬 모니터"(새 클래스가
+    // 필요 없는, 콜백 함수 하나만 등록하는 방식)로 직접 잡는다. 반복 동작(tick)도 새 클래스가
+    //필요 없는 "블록 기반 타이머"로 바꿨다.
     let careWin = null, careOpen = false, careHunger = null, careHungerBar = null,
-        careHappy = null, careHappyBar = null, careSleepBtn = null, careBubbleChk = null, careAutoChk = null;
+        careHappy = null, careHappyBar = null, careSleepLabel = null, careBubbleLabel = null, careAutoLabel = null;
+    let careButtons = [];   // [{ frame, onClick }]
+    let chatButtons = [];
+
+    function rectButtonView(content, title, y, w, onClick, list) {
+        const v = $.NSView.alloc.initWithFrame($.NSMakeRect(14, y, w, 26));
+        v.setWantsLayer(true);
+        v.layer.setBackgroundColor($.NSColor.controlColor.CGColor);
+        v.layer.setCornerRadius(6);
+        const l = $.NSTextField.labelWithString($(title));
+        l.setAlignment($.NSTextAlignmentCenter);
+        l.setFrame($.NSMakeRect(0, 5, w, 16));
+        v.addSubview(l);
+        content.addSubview(v);
+        list.push({ view: v, label: l, frame: $.NSMakeRect(14, y, w, 26), onClick: onClick });
+        return list[list.length - 1];
+    }
     function careLabel(text, y, w) {
         const l = $.NSTextField.labelWithString($(text));
         l.setFrame($.NSMakeRect(14, y, w, 16));
@@ -298,20 +316,6 @@ function main(argv) {
         g.setMaxValue(100);
         return g;
     }
-    function careButton(title, action, y, w) {
-        const b = $.NSButton.buttonWithTitleTargetAction($(title), task, action);
-        b.setFrame($.NSMakeRect(14, y, w, 26));
-        return b;
-    }
-    function careCheckbox(title, action, y, w) {
-        const b = $.NSButton.alloc.init;
-        b.setButtonType($.NSButtonTypeSwitch);
-        b.setTitle($(title));
-        b.setTarget(task);
-        b.setAction(action);
-        b.setFrame($.NSMakeRect(14, y, w, 22));
-        return b;
-    }
     function buildCareWin() {
         const cw = 220, w = cw - 28;
         careWin = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, cw, 10),
@@ -323,14 +327,15 @@ function main(argv) {
         careWin.setCollectionBehavior(Number($.NSWindowCollectionBehaviorCanJoinAllSpaces) | Number($.NSWindowCollectionBehaviorFullScreenAuxiliary));
         const content = careWin.contentView;
         let y = 14;
-        const quitBtn = careButton("게임 종료", "quit:", y, w); content.addSubview(quitBtn); y += 32;
-        careAutoChk = careCheckbox("컴퓨터 켤 때 자동 실행", "autostart:", y, w); content.addSubview(careAutoChk); y += 24;
-        careBubbleChk = careCheckbox("말풍선 보기", "bubble:", y, w); content.addSubview(careBubbleChk); y += 30;
-        content.addSubview(careButton("베로에게 말하기", "chat:", y, w)); y += 32;
-        content.addSubview(careButton("TO-DO", "todo:", y, w)); y += 36;
-        careSleepBtn = careButton("재우기", "sleep:", y, w); content.addSubview(careSleepBtn); y += 32;
-        content.addSubview(careButton("놀아주기", "play:", y, w)); y += 32;
-        content.addSubview(careButton("츄르 주기", "feed:", y, w)); y += 36;
+        careButtons = [];
+        rectButtonView(content, "게임 종료", y, w, () => { save(); app.terminate(null); }, careButtons); y += 32;
+        const autoBtn = rectButtonView(content, "", y, w, () => { toggleAuto(); refreshCare(); }, careButtons); careAutoLabel = autoBtn.label; y += 24;
+        const bubbleBtn = rectButtonView(content, "", y, w, () => { toggleBubble(); refreshCare(); }, careButtons); careBubbleLabel = bubbleBtn.label; y += 30;
+        rectButtonView(content, "베로에게 말하기", y, w, () => openChat(), careButtons); y += 32;
+        rectButtonView(content, "TO-DO", y, w, () => $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString($(TODO_URL))), careButtons); y += 36;
+        const sleepBtn = rectButtonView(content, "", y, w, () => { act("sleep"); refreshCare(); }, careButtons); careSleepLabel = sleepBtn.label; y += 32;
+        rectButtonView(content, "놀아주기", y, w, () => { act("play"); refreshCare(); }, careButtons); y += 32;
+        rectButtonView(content, "츄르 주기", y, w, () => { act("feed"); refreshCare(); }, careButtons); y += 36;
         careHappyBar = careBar(y, w); content.addSubview(careHappyBar); y += 18;
         careHappy = careLabel("행복", y, w); content.addSubview(careHappy); y += 22;
         careHungerBar = careBar(y, w); content.addSubview(careHungerBar); y += 18;
@@ -343,9 +348,9 @@ function main(argv) {
         careHungerBar.setDoubleValue(state.hunger);
         careHappy.setStringValue($("행복   " + Math.round(state.happiness) + "/100"));
         careHappyBar.setDoubleValue(state.happiness);
-        careSleepBtn.setTitle($(state.sleeping ? "깨우기" : "재우기"));
-        careBubbleChk.setState(bubbleOn ? 1 : 0);
-        careAutoChk.setState(autoOn() ? 1 : 0);
+        if (careSleepLabel) careSleepLabel.setStringValue($(state.sleeping ? "깨우기" : "재우기"));
+        if (careBubbleLabel) careBubbleLabel.setStringValue($(bubbleOn ? "☑ 말풍선 보기" : "☐ 말풍선 보기"));
+        if (careAutoLabel) careAutoLabel.setStringValue($(autoOn() ? "☑ 컴퓨터 켤 때 자동 실행" : "☐ 컴퓨터 켤 때 자동 실행"));
     }
     function toggleCare() {
         if (!careWin) buildCareWin();
@@ -365,10 +370,10 @@ function main(argv) {
        처음 한 번은 회사 구글 계정으로 연결한다: 임의의 연결 번호로 할 일 창(?me=1&pair=번호)을 브라우저에 열고,
        사람이 확인되면 베로 봇에서 그 사람의 열쇠를 받아 이 Mac에만(나만 읽을 수 있는 파일로) 저장한다.
        통신은 curl을 따로 돌려서 하고, 0.125초마다 도는 tick에서 끝났는지 확인한다 (베로 움직임이 멈추지 않게).
-       버튼이 필요한 답(예약 카드·다시 뽑기 등)은 베로 봇이 슬랙 베로 DM에도 보내 준다. */
+       보내기는 버튼으로만 한다 (Enter 전송은 뺐다 — 새 클래스 없이 키 입력을 안정적으로 구분하기 어려워서). */
     const dataDir = savePath.replace(/\/[^\/]*$/, "");
     const keyPath = dataDir + "/chat.key", reqPath = dataDir + "/chat-req.json", outPath = dataDir + "/chat-out.json";
-    let chatWin = null, chatLog = null, chatInput = null, chatSendBtn = null, chatLinkBtn = null;
+    let chatWin = null, chatLog = null, chatInput = null, chatLinkView = null, chatLinkLabel = null;
     let chatTask = null, busy = "", token = "", pairCode = "", pairUntil = 0, nextPairPoll = 0;
     function readText(path) {
         try { return ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError($(path), $.NSUTF8StringEncoding, null)) || ""; } catch (_) { return ""; }
@@ -387,7 +392,7 @@ function main(argv) {
         t.launch;
         return t;
     }
-    function say(who, text) {
+    function say2(who, text) {
         if (!chatLog) return;
         const line = (ObjC.unwrap(chatLog.string) ? "\n\n" : "") + who + "\n" + text;
         chatLog.textStorage.appendAttributedString($.NSAttributedString.alloc.initWithString($(line)));
@@ -396,14 +401,15 @@ function main(argv) {
         chatLog.scrollRangeToVisible($.NSMakeRange(ObjC.unwrap(chatLog.string).length, 0));
     }
     function setLinked(linked) {
-        chatInput.setHidden(!linked); chatSendBtn.setHidden(!linked); chatLinkBtn.setHidden(linked);
+        chatInput.setHidden(!linked); sendBtnView.view.setHidden(!linked); chatLinkView.setHidden(linked);
         if (linked) chatWin.makeFirstResponder(chatInput);
     }
     function setBusy(kind, title) {
         busy = kind;
         chatWin.setTitle($(title || "베로에게 말하기"));
-        chatInput.setEnabled(!kind); chatSendBtn.setEnabled(!kind); chatLinkBtn.setEnabled(!kind);
+        chatInput.setEnabled(!kind);
     }
+    let sendBtnView = null;
     function openChat() {
         if (!chatWin) {
             const cw = 300, ch = 360;
@@ -428,19 +434,21 @@ function main(argv) {
             scroll.setDocumentView(chatLog);
             content.addSubview(scroll);
             chatInput = $.NSTextField.alloc.initWithFrame($.NSMakeRect(10, 14, cw - 92, 26));
-            chatInput.setPlaceholderString($("하고 싶은 말을 적고 Enter"));
-            chatInput.setTarget(task);
-            chatInput.setAction("chatSend:");
+            chatInput.setPlaceholderString($("하고 싶은 말을 적고 [보내기]"));
             content.addSubview(chatInput);
-            chatSendBtn = $.NSButton.buttonWithTitleTargetAction($("보내기"), task, "chatSend:");
-            chatSendBtn.setFrame($.NSMakeRect(cw - 78, 10, 68, 32));
-            content.addSubview(chatSendBtn);
-            chatLinkBtn = $.NSButton.buttonWithTitleTargetAction($("회사 계정으로 연결하기"), task, "chatLink:");
-            chatLinkBtn.setFrame($.NSMakeRect(10, 10, cw - 20, 32));
-            content.addSubview(chatLinkBtn);
+            chatButtons = [];
+            sendBtnView = rectButtonView(content, "보내기", 10, 68, () => chatSend(), chatButtons);
+            sendBtnView.view.setFrame($.NSMakeRect(cw - 78, 10, 68, 32));
+            sendBtnView.label.setFrame($.NSMakeRect(0, 8, 68, 16));
+            sendBtnView.frame = $.NSMakeRect(cw - 78, 10, 68, 32);
+            const linkBtn = rectButtonView(content, "회사 계정으로 연결하기", 10, cw - 20, () => startLink(), chatButtons);
+            linkBtn.view.setFrame($.NSMakeRect(10, 10, cw - 20, 32));
+            linkBtn.label.setFrame($.NSMakeRect(0, 8, cw - 20, 16));
+            linkBtn.frame = $.NSMakeRect(10, 10, cw - 20, 32);
+            chatLinkView = linkBtn.view;
             token = loadKey();
-            if (token) say("🐈‍⬛ 베로", "무슨 일이에요? 베로에게 편하게 말해 주세요!\n예) 점심 뭐 먹지? · 내일 3시 회의 잡아줘");
-            else say("🐈‍⬛ 베로", "처음 한 번만 회사 구글 계정으로 연결할게요.\n아래 버튼을 누르면 브라우저가 열려요.");
+            if (token) say2("🐈‍⬛ 베로", "무슨 일이에요? 베로에게 편하게 말해 주세요!\n예) 점심 뭐 먹지? · 내일 3시 회의 잡아줘");
+            else say2("🐈‍⬛ 베로", "처음 한 번만 회사 구글 계정으로 연결할게요.\n아래 버튼을 누르면 브라우저가 열려요.");
             setBusy("", "");
             setLinked(!!token);
         }
@@ -460,7 +468,7 @@ function main(argv) {
         if (!text) return;
         if (!token) { setLinked(false); return; }
         chatInput.setStringValue($(""));
-        say("🙋 나", text);
+        say2("🙋 나", text);
         writeText(reqPath, JSON.stringify({ veroChat: 1, t: token, text: text.slice(0, 300) }));
         writeText(outPath, "");
         chatTask = curl(["-sSL", "--max-time", "60", "-H", "Content-Type: text/plain;charset=utf-8", "--data-binary", "@" + reqPath, "-o", outPath, BOT_URL]);   // --data-binary로 보내면 구글의 주소 이동(302) 뒤에는 GET으로 결과를 받는다
@@ -471,7 +479,7 @@ function main(argv) {
         pairCode = ($.NSUUID.UUID.UUIDString.js || ObjC.unwrap($.NSUUID.UUID.UUIDString)).replace(/-/g, "").toLowerCase();
         $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString($(PAGE_URL + "?me=1&pair=" + pairCode)));
         pairUntil = Date.now() + 180000; nextPairPoll = Date.now() + 2000;
-        say("🐈‍⬛ 베로", "브라우저에서 회사 계정 확인이 끝나면 자동으로 연결돼요. 잠시만요… 🐾");
+        say2("🐈‍⬛ 베로", "브라우저에서 회사 계정 확인이 끝나면 자동으로 연결돼요. 잠시만요… 🐾");
         setBusy("pair", "연결을 기다리는 중…");
     }
     function pollChat(now) {
@@ -482,19 +490,19 @@ function main(argv) {
             try { data = JSON.parse(readText(outPath)); } catch (_) {}
             if (busy === "chat") {
                 setBusy("", "");
-                if (data && data.error === "link") { deleteKey(); token = ""; say("🐈‍⬛ 베로", "연결이 끊어졌어요. 다시 한 번만 연결해 주세요."); setLinked(false); }
-                else if (data && data.ok && data.replies && data.replies.length) data.replies.forEach(r => say("🐈‍⬛ 베로", String(r)));
-                else say("🐈‍⬛ 베로", "베로가 잠깐 연결이 안 됐어요. 조금 뒤 다시 말해 주세요. 😿");
+                if (data && data.error === "link") { deleteKey(); token = ""; say2("🐈‍⬛ 베로", "연결이 끊어졌어요. 다시 한 번만 연결해 주세요."); setLinked(false); }
+                else if (data && data.ok && data.replies && data.replies.length) data.replies.forEach(r => say2("🐈‍⬛ 베로", String(r)));
+                else say2("🐈‍⬛ 베로", "베로가 잠깐 연결이 안 됐어요. 조금 뒤 다시 말해 주세요. 😿");
             } else if (busy === "pair" && data && data.ok && /^[a-f0-9]{64}$/.test(String(data.t || ""))) {
                 token = String(data.t); saveKey(token); pairCode = "";
                 setBusy("", ""); setLinked(true);
-                say("🐈‍⬛ 베로", "연결됐어요! 이제 하고 싶은 말을 적어 주세요.");
+                say2("🐈‍⬛ 베로", "연결됐어요! 이제 하고 싶은 말을 적어 주세요.");
                 app.activateIgnoringOtherApps(true); chatWin.makeKeyAndOrderFront(null); chatWin.makeFirstResponder(chatInput);
             }
             return;
         }
         if (busy === "pair") {
-            if (now > pairUntil) { setBusy("", ""); setLinked(false); say("🐈‍⬛ 베로", "아직 연결되지 않았어요. 브라우저에서 회사 계정으로 확인했는지 보고 다시 눌러 주세요."); return; }
+            if (now > pairUntil) { setBusy("", ""); setLinked(false); say2("🐈‍⬛ 베로", "아직 연결되지 않았어요. 브라우저에서 회사 계정으로 확인했는지 보고 다시 눌러 주세요."); return; }
             if (now >= nextPairPoll) {
                 nextPairPoll = now + 2000;
                 writeText(outPath, "");
@@ -502,61 +510,7 @@ function main(argv) {
             }
         }
     }
-    flog("체크포인트 A: 클래스 등록 시작 전");
-    ObjC.registerSubclass({
-        name: "VeroMacActions",
-        superclass: "NSObject",
-        methods: {
-            "tick:": { types: ["void", ["id"]], implementation: tick },
-            "feed:": { types: ["void", ["id"]], implementation: () => act("feed") },
-            "play:": { types: ["void", ["id"]], implementation: () => act("play") },
-            "sleep:": { types: ["void", ["id"]], implementation: () => act("sleep") },
-            "todo:": { types: ["void", ["id"]], implementation: () => $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString($(TODO_URL))) },
-            "chat:": { types: ["void", ["id"]], implementation: () => openChat() },
-            "chatSend:": { types: ["void", ["id"]], implementation: () => chatSend() },
-            "chatLink:": { types: ["void", ["id"]], implementation: () => startLink() },
-            "quit:": { types: ["void", ["id"]], implementation: () => { save(); app.terminate(null); } },
-            "autostart:": { types: ["void", ["id"]], implementation: () => toggleAuto() },
-            "bubble:": { types: ["void", ["id"]], implementation: () => toggleBubble() },
-            "showCare:": { types: ["void", ["id"]], implementation: () => toggleCare() }
-        }
-    });
-    ObjC.registerSubclass({
-        name: "VeroMacSprite",
-        superclass: "NSImageView",
-        methods: {
-            "acceptsFirstMouse:": { types: ["BOOL", ["id"]], implementation: () => true },
-            "mouseDown:": { types: ["void", ["id"]], implementation: () => {
-                start = $.NSEvent.mouseLocation;
-                moved = false;
-            } },
-            "mouseDragged:": { types: ["void", ["id"]], implementation: () => {
-                if (!start) return;
-                const point = $.NSEvent.mouseLocation;
-                const dx = point.x - start.x;
-                const dy = point.y - start.y;
-                if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return;
-                moved = true;
-                const origin = window.frame.origin;
-                window.setFrameOrigin($.NSMakePoint(origin.x + dx, origin.y + dy));
-                start = point;
-            } },
-            "mouseUp:": { types: ["void", ["id"]], implementation: event => {
-                start = null;
-                if (!moved) toggleCare();
-                else {
-                    const origin = window.frame.origin;
-                    window.setFrameOrigin(clamp(origin, screenArea($.NSEvent.mouseLocation)));
-                    nextMove = Date.now() + 7000;
-                    moveUntil = 0;
-                }
-            } },
-            "rightMouseUp:": { types: ["void", ["id"]], implementation: () => toggleCare() }
-        }
-    });
-    flog("체크포인트 B: 클래스 등록 끝");
-    task = $.VeroMacActions.alloc.init;
-    flog("체크포인트 C: task 생성됨");
+
     const screens = $.NSScreen.screens;
     for (let i = 0; i < Number(screens.count); i++) {
         const f = screens.objectAtIndex(i).frame;
@@ -565,7 +519,7 @@ function main(argv) {
     const area = $.NSScreen.mainScreen.visibleFrame;
     flog("mainScreen 작업영역: x=" + area.origin.x + " y=" + area.origin.y + " w=" + area.size.width + " h=" + area.size.height);
     const rect = $.NSMakeRect(area.origin.x + area.size.width - width - 30, area.origin.y + 14, width, height);
-    flog("체크포인트 D: 화면 정보 확인됨, 창 만들기 시작");
+    flog("체크포인트 D: 화면 정보 확인됨, 창 만들기 시작 (새 클래스 등록 없이)");
     window = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
         rect, Number($.NSWindowStyleMaskBorderless) | Number($.NSWindowStyleMaskNonactivatingPanel),
         $.NSBackingStoreBuffered, false
@@ -578,28 +532,74 @@ function main(argv) {
     window.setLevel($.NSFloatingWindowLevel);
     window.setCollectionBehavior(Number($.NSWindowCollectionBehaviorCanJoinAllSpaces) |
         Number($.NSWindowCollectionBehaviorFullScreenAuxiliary));
-    flog("체크포인트 F: 창 속성 설정됨, 스프라이트 뷰 만들기 시작");
-    view = $.VeroMacSprite.alloc.initWithFrame($.NSMakeRect(0, 0, width, height));
-    flog("체크포인트 G: 스프라이트 뷰 만들어짐");
+    flog("체크포인트 F: 창 속성 설정됨, 뷰 만들기 시작");
+    view = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, width, height));   // 보통 클래스 그대로 사용 (서브클래스 없음)
+    flog("체크포인트 G: 이미지 뷰 만들어짐");
     view.setImageScaling($.NSImageScaleProportionallyUpOrDown);
     window.setContentView(view);
     flog("체크포인트 H: 창에 뷰 붙임");
     advance(state, Date.now());
     draw(state.sleeping ? "sleep" : "idle");
-    flog("체크포인트 I: 첫 그림 그림");
-    statusItem = $.NSStatusBar.systemStatusBar.statusItemWithLength($.NSVariableStatusItemLength);
-    flog("체크포인트 J: 메뉴바 아이템 만들어짐");
-    statusItem.button.setTitle($("베로"));
-    statusItem.button.setTarget(task);
-    statusItem.button.setAction("showCare:");
-    flog("체크포인트 K: 메뉴바 아이템 설정 끝, 창 띄우기 직전");
+    flog("체크포인트 I: 첫 그림 그림, 창 띄우기 직전");
     window.orderFrontRegardless;
     flog("창 생성 위치: x=" + rect.origin.x + " y=" + rect.origin.y +
         " / isVisible=" + window.isVisible + " / alpha=" + window.alphaValue +
         " / screen=" + (window.screen ? "있음" : "없음(화면 밖으로 벗어남)"));
-    const timer = $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
-        0.125, task, "tick:", null, true
-    );
+    try { writeText(baseDir + "/shown.flag", String(Date.now())); } catch (_) {}
+
+    // 마우스/클릭 처리: 새 클래스를 만들지 않고, 이벤트를 직접 가로채는 "로컬 모니터"(콜백 함수 하나)로 처리한다.
+    function hitTest(buttons, pointInWindow, contentView) {
+        const p = contentView.convertPointFromView(pointInWindow, null);
+        for (let i = 0; i < buttons.length; i++) {
+            const f = buttons[i].frame;
+            if (p.x >= f.origin.x && p.x <= f.origin.x + f.size.width &&
+                p.y >= f.origin.y && p.y <= f.origin.y + f.size.height) return buttons[i];
+        }
+        return null;
+    }
+    const LEFT_DOWN = 1, LEFT_UP = 2, LEFT_DRAG = 6, RIGHT_UP = 4;
+    const mask = Number($.NSEventMaskLeftMouseDown) | Number($.NSEventMaskLeftMouseDragged) |
+        Number($.NSEventMaskLeftMouseUp) | Number($.NSEventMaskRightMouseUp);
+    $.NSEvent.addLocalMonitorForEventsMatchingMaskHandler(mask, (event) => {
+        try {
+            const w = event.window;
+            if (!w) return event;
+            const type = Number(event.type);
+            if (w.isEqual(window)) {
+                if (type === LEFT_DOWN) { dragStart = $.NSEvent.mouseLocation; moved = false; }
+                else if (type === LEFT_DRAG && dragStart) {
+                    const point = $.NSEvent.mouseLocation;
+                    const dx = point.x - dragStart.x, dy = point.y - dragStart.y;
+                    if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return event;
+                    moved = true;
+                    const origin = window.frame.origin;
+                    window.setFrameOrigin($.NSMakePoint(origin.x + dx, origin.y + dy));
+                    dragStart = point;
+                } else if (type === LEFT_UP) {
+                    const wasMoved = moved;
+                    dragStart = null; moved = false;
+                    if (!wasMoved) toggleCare();
+                    else {
+                        const origin = window.frame.origin;
+                        window.setFrameOrigin(clamp(origin, screenArea($.NSEvent.mouseLocation)));
+                        nextMove = Date.now() + 7000; moveUntil = 0;
+                    }
+                } else if (type === RIGHT_UP) toggleCare();
+            } else if (careOpen && careWin && w.isEqual(careWin) && type === LEFT_UP) {
+                const b = hitTest(careButtons, event.locationInWindow, careWin.contentView);
+                if (b) b.onClick();
+            } else if (chatWin && w.isEqual(chatWin) && type === LEFT_UP) {
+                const b = hitTest(chatButtons, event.locationInWindow, chatWin.contentView);
+                if (b) b.onClick();
+            }
+        } catch (_) {}
+        return event;
+    });
+    flog("체크포인트 J: 이벤트 모니터 등록됨 (새 클래스 없음)");
+
+    // 반복 동작(tick)도 블록 기반 타이머로: 새 클래스가 필요 없다.
+    const timer = $.NSTimer.scheduledTimerWithTimeIntervalRepeatsBlock(0.125, true, (t) => { try { tick(); } catch (_) {} });
+    flog("체크포인트 K: 타이머 등록됨, 실행 루프 진입");
     app.run;
     timer.invalidate;
 }
