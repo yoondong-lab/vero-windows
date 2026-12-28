@@ -130,11 +130,38 @@ PLIST
     ;;
 esac
 
+# v16: 켜진 뒤 '화면만 안 보이고' 조용히 죽는 문제의 원인을 사람이 사진으로 로그를 옮기지 않아도
+# 알 수 있게, macOS가 네이티브 충돌(세그폴트 등) 때 자동으로 남기는 충돌 리포트를
+# 찾아서 이 로그 파일 안에 그대로 끼워 넣는다. (vero.js의 자체 체크포인트 로그로는
+# JS 레벨 예외만 잡히고, ObjC 브리지에서 나는 네이티브 충돌은 안 잡혀서 추가함)
+launch_marker="$base/.launch_marker.$$"
+: > "$launch_marker" 2>/dev/null
+
+append_crash_report_if_any() {
+  # 충돌 리포트는 기록되기까지 약간 시간이 걸릴 수 있어 잠깐 기다린다
+  sleep 2
+  found=""
+  for d in "$HOME/Library/Logs/DiagnosticReports" "$HOME/Library/Logs/CrashReporter"; do
+    [ -d "$d" ] || continue
+    f=$(find "$d" -maxdepth 1 \( -iname "osascript_*" -o -iname "vero_*" -o -iname "com.apple.automator.Automator Application Stub_*" \) -newer "$launch_marker" 2>/dev/null | head -n 1)
+    [ -n "$f" ] && { found="$f"; break; }
+  done
+  if [ -n "$found" ]; then
+    log "──── macOS 충돌 리포트 발견: $found ────"
+    /usr/bin/sed -n '1,140p' "$found" >> "$DESKTOP_LOG" 2>/dev/null
+    log "──── 충돌 리포트 끝 (전체 파일은 위 경로에 있음) ────"
+  else
+    log "(macOS 충돌 리포트 없음 — 네이티브 충돌이 아니거나 아직 안 만들어짐)"
+  fi
+  rm -f "$launch_marker" 2>/dev/null
+}
+
 /usr/bin/osascript -l JavaScript "$contents/Resources/vero.js" "$contents/Resources" "$base/care.json" >> "$DESKTOP_LOG" 2>&1 &
 pet=$!
 sleep 2
 if ! kill -0 "$pet" 2>/dev/null; then
   log "베로 화면 켜자마자 꺼짐 (2초 안에 종료) — 바로 위 줄들이 그 이유"
+  append_crash_report_if_any
   /usr/bin/open -a TextEdit "$DESKTOP_LOG" 2>/dev/null
   rm -f "$lock"; trap - EXIT
   exit 1
@@ -155,5 +182,8 @@ while kill -0 "$pet" 2>/dev/null; do
   sleep 20
 done
 wait "$pet" 2>/dev/null
-log "베로 화면 종료됨"
+ec=$?
+log "베로 화면 종료됨 (종료코드 $ec)"
+append_crash_report_if_any
+/usr/bin/open -a TextEdit "$DESKTOP_LOG" 2>/dev/null
 exit 0
