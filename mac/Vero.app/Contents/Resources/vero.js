@@ -44,6 +44,15 @@ function applyCare(state, action, now) {
     }
 }
 
+// v14 진단용: 화면에 안 보이는 문제가 계속돼서, 베로_로그.txt(셸이 stderr를 받아 적는 파일)에
+// 이미지가 제대로 실렸는지·화면이 몇 개인지·창이 진짜 보이는 상태인지를 바로 남긴다.
+function flog(msg) {
+    try {
+        const line = new Date().toTimeString().slice(0, 8) + " [vero.js] " + msg + "\n";
+        const data = $.NSString.alloc.initWithUTF8String(line).dataUsingEncoding($.NSUTF8StringEncoding);
+        $.NSFileHandle.fileHandleWithStandardError.writeData(data);
+    } catch (_) {}
+}
 function main(argv) {
     ObjC.import("AppKit");
     ObjC.import("Foundation");
@@ -87,14 +96,19 @@ function main(argv) {
     const height = 180;
     const art = {};
     const counts = { idle: 6, "running-left": 8, "running-right": 8, feed: 4, play: 4, sleep: 4 };
+    let missingImages = 0;
+    flog("리소스 폴더: " + resources);
     Object.keys(counts).forEach(name => {
         const images = [];
         for (let index = 0; index < counts[name]; index++) {
             const file = resources + "/assets/" + name + "-0" + index + ".png";
-            images.push($.NSImage.alloc.initWithContentsOfFile($(file)));
+            const img = $.NSImage.alloc.initWithContentsOfFile($(file));
+            if (!img || !img.isValid) { missingImages++; flog("이미지 못 읽음: " + file); }
+            images.push(img);
         }
         art[name] = images;
     });
+    flog(missingImages ? ("이미지 " + missingImages + "개 못 읽음 — 창이 투명해서 안 보일 수 있음") : "이미지 전부 정상 로드됨");
     function save() {
         advance(state, Date.now());
         $(JSON.stringify(state)).writeToFileAtomicallyEncodingError($(savePath), true, $.NSUTF8StringEncoding, null);
@@ -540,7 +554,13 @@ function main(argv) {
         }
     });
     task = $.VeroMacActions.alloc.init;
+    const screens = $.NSScreen.screens;
+    for (let i = 0; i < Number(screens.count); i++) {
+        const f = screens.objectAtIndex(i).frame;
+        flog("화면 " + i + ": x=" + f.origin.x + " y=" + f.origin.y + " w=" + f.size.width + " h=" + f.size.height);
+    }
     const area = $.NSScreen.mainScreen.visibleFrame;
+    flog("mainScreen 작업영역: x=" + area.origin.x + " y=" + area.origin.y + " w=" + area.size.width + " h=" + area.size.height);
     const rect = $.NSMakeRect(area.origin.x + area.size.width - width - 30, area.origin.y + 14, width, height);
     window = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
         rect, Number($.NSWindowStyleMaskBorderless) | Number($.NSWindowStyleMaskNonactivatingPanel),
@@ -563,6 +583,9 @@ function main(argv) {
     statusItem.button.setTarget(task);
     statusItem.button.setAction("showCare:");
     window.orderFrontRegardless;
+    flog("창 생성 위치: x=" + rect.origin.x + " y=" + rect.origin.y +
+        " / isVisible=" + window.isVisible + " / alpha=" + window.alphaValue +
+        " / screen=" + (window.screen ? "있음" : "없음(화면 밖으로 벗어남)"));
     const timer = $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
         0.125, task, "tick:", null, true
     );
