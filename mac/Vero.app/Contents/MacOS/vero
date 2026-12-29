@@ -37,11 +37,11 @@ fi
 case "$app" in
   /Applications/*|"$HOME"/Applications/*) ;;
   *)
-    # v12: 응용 프로그램 폴더로 옮겨서 다시 켜는 단계(open -n) 이후로 로그가 전혀 안 남는 현상이 있어,
-    # 원인이 '옮기기'에 있는지 vero.js 자체에 있는지 가르기 위해 이번 버전은 잠시 이동을 건너뛰고
-    # 지금 자리에서 바로 켠다. (자동 업데이트만 이번엔 안 됨 — 확인되면 되살릴 예정)
-    log "이번 진단 버전은 응용 프로그램 폴더 이동을 건너뛰고 지금 자리에서 바로 켭니다"
-    if false && [ "${VERO_MOVED:-}" != 1 ]; then
+    # v23: registerSubclass 중단(v20)과 GC 크래시 해결(v21)로 더 이상 "옮기기 자체가 원인인지"
+    # 가려낼 필요가 없어져서, 다시 응용 프로그램 폴더로 옮겨 고정 경로(Applications/Vero.app)에서
+    # 켜도록 되살린다. 회사 보안 프로그램(엑소스피어 등)에 경로 기준으로 예외를 걸어도 다운로드
+    # 폴더 이름(버전 번호 포함)이 매번 바뀌는 문제 없이 계속 유효하게 하기 위함이다.
+    if [ "${VERO_MOVED:-}" != 1 ]; then
       dest="/Applications"
       [ -w "$dest" ] || { dest="$HOME/Applications"; mkdir -p "$dest"; }
       target="$dest/Vero.app"
